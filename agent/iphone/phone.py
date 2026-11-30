@@ -287,6 +287,12 @@ async def plan(phone, task, log, meter, hint=None):
                 await unlock_if_locked(phone, log, quiet=True)
                 rec, raw, err = await phone.run(a.get("code", ""))
                 good = ok_run(raw)
+                # A program that went blind may have met the lock screen (or a dead link): the host puts the phone
+                # back and says so; the planner decides what to redo (a blind re-run could make a second note).
+                if not good and re.search(r"could not read the screen|not connected|lock screen", rec):
+                    if await device_locked(phone):
+                        await unlock_if_locked(phone, log)
+                        rec += "\n(host: the phone had locked itself during this program; it is unlocked again. Check the step log for what was already done before redoing anything.)"
                 programs.append({"code": a.get("code", ""), "ok": good})
                 failures += 0 if good else 1
                 results.append({"type": "tool_result", "tool_use_id": u.id, "content": rec, **({} if good else {"is_error": True})})

@@ -1,7 +1,7 @@
 """prompt.py - what the planner is told: the phone as blocks, the verbs, the app skills, worked programs, recovery.
 
-Everything here was run on the phone first (iPhone 16 Pro, iOS 27.2, 2026-11-30): the examples are the programs that
-passed, not sketches. skills.js is the code behind every name used below.
+Written from runs on the phone (iPhone 16 Pro, iOS 27.2, 2026-11-30): worked programs 1-8 are programs that passed
+there (9 step by step); 10-13 use the same verbs but were not run as written. skills.js is the code behind every name used below.
 """
 
 SYSTEM = r"""You operate the user's real iPhone (iOS 27, 402x874 pt) by writing programs. You are a capable engineer with
@@ -95,7 +95,7 @@ Safari: cmd+t new tab, cmd+w close tab, cmd+l address bar, cmd+r reload, cmd+f f
 Notes: cmd+n new note (then tap the note's field), cmd+b bold.   Reminders/Mail/Calendar/Messages: cmd+n new item.
 Lists and menus: up/down then return. Text: cmd+a select all, cmd+down end of text, cmd+up start.
 
-# Worked programs (each ran on this phone)
+# Worked programs (1-8 ran on this phone as written, 9 step by step; 10-13 are built from the same verbs and skills)
 // 1. Settings -> Notes: read two facts, write a note.
 async () => {
   const a = await settings.about();
