@@ -3,14 +3,14 @@
   "app": null,
   "programs": [
     {
-      "code": "async()=>{const r=await reminders.create('Bench G',{date:'tomorrow',time:'09:00'});const l=await reminders.list();return {r,l:l.filter(x=>/Bench G/.test(x))}}",
+      "code": "async () => {\nconst r = await reminders.create('Bench G', {date:'tomorrow', time:'09:00'});\nreturn r.row;\n}",
       "input": null
     }
   ],
   "proof": "Bench G",
   "risk": "navigation",
   "verified_on": {
-    "date": "2026-11-30 20:43",
+    "date": "2026-11-30 21:34",
     "model": "claude-sonnet-5-5"
   },
   "replays": 0

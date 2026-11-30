@@ -8,7 +8,7 @@ const cleanup = {
       const list = await notes.list();
       const hit = list.find(t => OURS.test(t));
       if (!hit) break;
-      const e = (await read()).els.find(x => x.role === 'StaticText' && x.label === hit);
+      const e = (await read()).els.find(x => x.label === hit);
       if (!e) break;
       await tools.long_press({ x: e.cx, y: e.cy, duration: 0.9, verify: false }); touched();
       const del = await waitFor({ label: 'Delete', role: 'button' }, { timeout: 4, optional: true });
@@ -22,7 +22,7 @@ const cleanup = {
     await app.open('Voice Memos', { fresh: true });
     for (let i = 0; i < 10; i++) {
       const snap = await read(true);
-      const row = snap.els.find(e => e.role === 'Button' && OURS.test(e.label) && /second|minute/.test(e.value));
+      const row = snap.els.find(e => e.role !== 'TextField' && OURS.test(e.label) && /second|minute/.test(e.value));
       const open = snap.els.find(e => e.role === 'TextField' && OURS.test(e.value || e.label) && e.cy < S.H / 2);
       if (!row && !open) break;
       if (!open) { await tapAt(row); await sleep(0.9); continue; }

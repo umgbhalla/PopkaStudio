@@ -1,0 +1,17 @@
+{
+  "task": "Go to the home screen, open Safari in a new tab, search the web for 'ESP32-S3 datasheet PSRAM size', open a result page, copy a sentence from that page, and paste it into a new note titled 'Bench A'.",
+  "app": null,
+  "programs": [
+    {
+      "code": "async () => {\n  await device.home();\n  await safari.search('ESP32-S3 datasheet PSRAM size');\n  const page = await safari.openResult(0);\n  const s = await safari.sentences(/PSRAM|flash/i, {pages: 3, orAny: true});\n  if (!s.length) throw new Error('no sentence');\n  await clipboard.set(s[0]);\n  await notes.create('Bench A', '', {paste: true});\n  return {proof: 'Bench A', answer: {sentence: s[0], from: page.url}};\n}",
+      "input": null
+    }
+  ],
+  "proof": "Bench A",
+  "risk": "navigation",
+  "verified_on": {
+    "date": "2026-11-30 21:26",
+    "model": "claude-sonnet-5-5"
+  },
+  "replays": 0
+}

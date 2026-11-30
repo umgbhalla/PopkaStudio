@@ -62,9 +62,10 @@ function inRegion(e, name) {
   }
 }
 
-// The phone locks itself after ~30 s without a touch or a key; reads, launches and waits do not count, and a locked
-// screen stops answering reads. (2026-11-30: two benchmark tasks died exactly there.) F13 does nothing in any app but
-// counts as the user being there, so one is pressed whenever 8 s have passed without an input.
+// The phone locks itself after 1-2 minutes without a touch or a key; reads, launches and waits do not count, and a
+// locked screen stops answering reads. (2026-11-30: two benchmark tasks died exactly there. Measured: 150 s of reads
+// only = lock screen; the same 160 s with this nudge = still in the app.) F13 does nothing in any app but counts as
+// the user being there, so one is pressed whenever 8 s have passed without an input.
 async function nudge() {
   if (Date.now() - S.lastActive < 8000) return;
   S.lastActive = Date.now();
@@ -77,10 +78,19 @@ async function read(force) {
   const since = Date.now() - S.lastInput;
   if (since < 350) await tools.wait({ seconds: (350 - since) / 1000 });
   let d = null, lastErr;
-  for (let i = 0; i < 3 && !d; i++) {
-    try { d = await tools.list_elements({ fast: true }); } catch (e) { lastErr = e; await tools.wait({ seconds: 0.4 }); }
+  // The tree is asked twice (6 s each). An app whose screen never holds still (Weather's sky) may never answer:
+  // then the screen is read from its pixels, so a program is never blind. OCR blocks are text only (role StaticText).
+  for (let i = 0; i < 2 && !d; i++) {
+    try { d = await tools.list_elements({ fast: true, wait_ms: 6000 }); } catch (e) { lastErr = e; await tools.wait({ seconds: 0.3 }); S.lastActive = 0; await nudge(); }
   }
-  if (!d) throw new Error(`could not read the screen: ${lastErr && lastErr.message}`);
+  if (!d) {
+    try {
+      const o = await tools.list_elements({ source: 'ocr' });
+      d = { width: o.width, height: o.height, foreground: { name: S.snap ? S.snap.app : '' }, ocr: true,
+        elements: (o.elements || []).filter(e => e.label && e.frame).map(e => ({ role: 'StaticText', label: e.label, frame: e.frame, depth: 1 })) };
+      if (!S.ocrNoted) { S.ocrNoted = true; note('! the accessibility tree did not answer: reading this screen from its pixels (text blocks only)'); }
+    } catch (e) { throw new Error(`could not read the screen: ${lastErr && lastErr.message}; OCR: ${e.message}`); }
+  }
   S.reads++;
   if (d.width) { S.W = d.width; S.H = d.height; }
   const els = [];
@@ -97,7 +107,7 @@ async function read(force) {
   const keys = els.filter(e => e.role === 'Key' || e.role === 'Keyboard');
   const snap = { at: Date.now(), app: clean(d.foreground && d.foreground.name), bundle: str(d.foreground && d.foreground.bundle_id), els,
     // A typing keyboard (it has a space bar); a keypad made of Key blocks (Calculator, a dialer) is content.
-    keyboard: keys.length > 8 && keys.some(k => /^(space|return|shift)$/i.test(k.label)) ? { y: Math.min(...keys.map(k => k.y)) } : null, sheet: null };
+    keyboard: keys.length > 8 && keys.some(k => /^(space|return|shift)$/i.test(k.label)) ? { y: Math.min(...keys.map(k => k.y)) } : null, sheet: null, ocr: !!d.ocr };
   // A sheet: a "Close"/"Done"/grabber row well below the status bar, with nothing but its own content under it.
   const grab = els.find(e => /^(sheet grabber|grabber)$/i.test(e.label) || e.role === 'Sheet' || e.role === 'Popover');
   if (grab) snap.sheet = { y: grab.y };
@@ -114,7 +124,7 @@ async function read(force) {
       note(`! "${snap.app}" came to the front uninvited (a notification under the tap): leaving it, back to ${S.want ? S.want.name : 'home'}`);
       await tools.press_button({ button: 'home', verify: false }); touched();
       await tools.wait({ seconds: 0.7 });
-      if (S.want) { await tools.launch_app(S.want.args); touched(); await tools.wait({ seconds: 0.8 }); }
+      if (S.want) { try { await tools.launch_app({ ...S.want.args, verify: false }); } catch (e) {} touched(); await tools.wait({ seconds: 0.8 }); }
       S.hijacked = true;
       S.snap = prev;
       return await read(true);
@@ -164,7 +174,8 @@ function query(snap, sel) {
   const known = ['role', 'label', 'value', 'text', 'hint', 'id', 'region', 'near', 'below', 'above', 'rightOf', 'leftOf', 'sameRow', 'nth', 'enabled', 'selected', 'focused', 'menu', 'last', 'exact'];
   const bad = Object.keys(sel).filter(k => !known.includes(k));
   if (bad.length) throw new Error(`unknown selector key ${bad.join(', ')}: a selector takes ${known.join(', ')}`);
-  if (sel.menu !== undefined) sel = { ...sel, text: sel.menu, role: sel.role || ['MenuItem', 'Button', 'Cell', 'StaticText'] };
+  // (a menu item is found by its text: its role reads as Button, MenuItem, Cell or StaticText depending on the menu)
+  if (sel.menu !== undefined) sel = { ...sel, text: sel.menu };
   let out = [];
   for (const e of snap.els) {
     let t = 0;
@@ -236,7 +247,7 @@ function rowsOf(snap, max) {
     lines.push(describe(e) + (seen[k] > 1 ? ` #${seen[k] - 1}` : ''));
   }
   const cut = max || 140;
-  return [`app: ${snap.app || '(home or lock screen)'}${snap.keyboard ? '  [soft keyboard up]' : ''}`, ...lines.slice(0, cut), ...(lines.length > cut ? [`... ${lines.length - cut} more rows`] : [])].join('\n');
+  return [`app: ${snap.app || '(home or lock screen)'}${snap.keyboard ? '  [soft keyboard up]' : ''}${snap.ocr ? '  [read from pixels: text blocks only]' : ''}`, ...lines.slice(0, cut), ...(lines.length > cut ? [`... ${lines.length - cut} more rows`] : [])].join('\n');
 }
 function miss(snap, sel, what) {
   // The words of the selector, to point at what IS there.
@@ -335,7 +346,7 @@ async function frontGuard(what) {
   if (!S.unguarded && S.snap) return;
   const snap = await read();
   S.unguarded = false;
-  if (S.opened.size && snap.app && !S.opened.has(lc(snap.app))) throw new Error(`refusing to ${what}: "${snap.app}" is in front and this program did not open it (use app.open first).\nScreen now:\n${rowsOf(snap, 30)}`);
+  if (S.opened.size && !S.opened.has(lc(snap.app))) throw new Error(`refusing to ${what}: "${snap.app || 'the home screen'}" is in front and this program did not open it (use app.open first).\nScreen now:\n${rowsOf(snap, 30)}`);
 }
 async function key(combo, count) {
   const parts = lc(combo).split('+').map(s => s.trim()).filter(Boolean);
@@ -578,24 +589,38 @@ const notes = {
     const text = f ? f.value : '';
     return { text, attachments: (text.match(/\uFFFC/g) || []).length };
   },
-  // Back to the list of notes: returns the titles on screen (newest first).
+  // Back to the list of notes: returns the rows on screen, newest first ("Title, modified 21:25, first words...").
+  // A row is known by its text, not its role: the same row reads as StaticText, Other or Button from one read to the next.
+  _rows(snap) { return snap.els.filter(e => e.w > 250 && e.cy > 150 && e.cy < S.H - 90 && /, modified /.test(e.label)); },
   async list() {
     await app.open('Notes');
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       const snap = await read(true);
-      if (query(snap, { role: 'search' }).length && !query(snap, { role: 'field', label: 'Note' }).length) break;
+      if (notes._rows(snap).length || query(snap, { label: 'Folders', role: 'text' }).length) break;
       const done = query(snap, { label: 'Done', region: 'top' })[0];
       if (done) { await tapAt(done); await sleep(0.4); continue; }
       const back = query(snap, { role: 'button', region: 'top-left' })[0];
       if (back) { await tapAt(back); await sleep(0.7); } else break;
     }
-    const snap = await read(true);
-    if (query(snap, { label: 'Folders', role: 'text' }).length) { await tap({ role: 'button', label: 'Notes', exact: true }); await sleep(0.7); }
-    return (await read(true)).els.filter(e => e.role === 'StaticText' && e.w > 300 && e.cy > 180).map(e => e.label);
+    let snap = await read(true);
+    if (!notes._rows(snap).length && query(snap, { label: 'Folders', role: 'text' }).length) { await tap({ role: 'button', label: 'Notes', exact: true }); await sleep(0.7); snap = await read(true); }
+    return notes._rows(snap).map(e => e.label);
   },
   // True when a note whose title starts with this is in the list.
   async exists(title) { const l = await notes.list(); return l.some(t => lc(t).startsWith(lc(title))); },
-  async open(title) { await notes.list(); await tap({ role: 'text', label: title }); await waitFor({ role: 'field', label: 'Note' }); },
+  // Open the note whose row starts with this title (the list is scrolled if it is further down).
+  async open(title) {
+    await notes.list();
+    const want = lc(title);
+    let row = null;
+    for (let i = 0; i < 6 && !row; i++) {
+      row = notes._rows(await read(true)).find(e => lc(e.label).startsWith(want + ',') || lc(e.label).startsWith(want));
+      if (!row) { await tools.scroll({ direction: 'down', verify: false }); touched(); await sleep(0.6); }
+    }
+    if (!row) throw miss(S.snap, { label: title }, 'no note in the list starts with');
+    await tapAt(row);
+    await waitFor({ role: 'field', label: 'Note' });
+  },
 };
 
 const sheet = {
@@ -853,7 +878,7 @@ const voiceMemos = {
   async list() {
     await app.open('Voice Memos');
     const snap = await read(true);
-    const rowsNow = snap.els.filter(e => (e.role === 'Button' && /\d+ (second|minute|hour)/.test(e.value)) || (e.role === 'TextField' && e.cy < 300)).map(e => clean(textOf(e)));
+    const rowsNow = snap.els.filter(e => (e.role !== 'TextField' && /\d+ (second|minute|hour)/.test(e.value)) || (e.role === 'TextField' && e.cy < 300)).map(e => clean(textOf(e)));
     return rowsNow;
   },
 };

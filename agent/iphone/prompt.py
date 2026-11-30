@@ -36,6 +36,8 @@ You never use coordinates. You name a block with a SELECTOR and the host finds i
   {label: 'Done', exact: true}, {value: /GB/}, {selected: true}, {focused: true}, {enabled: true}
 If a selector matches several different blocks the verb throws and lists them with their nth: add role, region,
 near or nth. If it matches nothing the verb throws with the closest blocks and the screen rows.
+A block's TEXT is stable, its role is not always: the same list row can read as StaticText, Other or Button from
+one read to the next. Select by label (a string or RegExp) and add role only to tell two blocks apart.
 
 # Verbs (all async; all wait for their target; none needs a sleep before it)
 tap(sel, {expect, gone, optional, timeout})   tap a block. expect: a selector that must appear after (the tap is

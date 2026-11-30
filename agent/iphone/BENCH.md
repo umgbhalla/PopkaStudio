@@ -35,3 +35,23 @@ What this iteration found (all three were the harness, not the planner):
   Removed; the lock is read through Poki, and the keypad from pixels when the tree is quiet.
 - Poki ran OCR on the point-sized copy of the screenshot (402 px wide): PDF text was noise. At full resolution
   (1206 px) a datasheet page reads cleanly, so PDF results are now usable.
+
+## iteration 2 (2026-11-30 21:23-21:36): the agent finished a-g in ONE program each; host checks: 2 pass, 5 could not be read, h lost to USB
+
+| Task | Pass | Path | Model calls | Programs (failed) | Seconds | Cost | What the host found |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| a | agent done, host check broken | plan | 2 | 1 (0) | 86 | $0.025 | one program: search, a PDF result read by OCR, a sentence to the clipboard, pasted into the note; the agent's own proof ("Bench A" on a fresh read) held |
+| b | PASS | plan | 2 | 1 (0) | 41 | $0.006 | Bench B, 21:27 |
+| c | agent done, host check broken | plan | 2 | 1 (0) | 51 | $0.006 | proof on screen |
+| d | agent done, host check broken | plan | 2 | 1 (0) | 47 | $0.007 | proof on screen |
+| e | agent done, host check broken | plan | 2 | 1 (0) | 44 | $0.007 | proof on screen |
+| f | agent done, host check broken | plan | 2 | 1 (0) | 76 | $0.007 | proof on screen |
+| g | PASS | plan | 2 | 1 (0) | 34 | $0.005 | Bench G, Incomplete, Tomorrow, 09:00 |
+| h | FAIL | plan | 1 | 1 (1) | 161 | $0.01 | Weather's screen never answered an accessibility read (20 s x 3), then the iPhone dropped off USB altogether |
+
+The five "host check broken" rows are not counted as passes. The bug was the checker's (and the cleanup's): it looked
+for the note's row with role StaticText, and the same row read as `Other` in this session (roles flip between reads; in
+iteration 1 it read as StaticText). Fixed: rows are found by their text. The notes are still on the phone, so
+`bench.py --check a c d e f` settles these rows without another agent run.
+Also fixed after this iteration: a read asks the tree for 6 s twice and then reads the screen from its pixels (OCR), so
+an app like Weather cannot blind a program; `test_skills.mjs` runs the selector engine and the guards against a fake phone.

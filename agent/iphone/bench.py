@@ -11,6 +11,7 @@ planner said done AND the host's check holds.
   bench.py a c g              some tasks
   bench.py --label "iter 3"   name the iteration
   bench.py --replay a         run a again WITHOUT --fresh (a saved flow replays with no model)
+  bench.py --check a c        only the host's checks for these tasks (no agent run)
   bench.py --budget           what the Sonnet runs have cost so far
 """
 import asyncio, json, os, sys, time
@@ -205,7 +206,7 @@ async def run_task(key, fresh=True):
     print(f"[{key}] setup: {result if ok else 'FAILED ' + str(error)[:200]}", flush=True)
     rec = await P.main(t["task"], fresh=fresh)
     ok, result, error = await host(t["check"])
-    check = result if ok and isinstance(result, dict) else {"pass": False, "detail": "check failed: " + str(error)[:200]}
+    check = result if ok and isinstance(result, dict) else {"pass": False, "detail": "check failed: " + str(error)[:600].replace("\n", " / ")}
     row = {"task": key, "pass": bool(rec["success"] and check.get("pass")), "agent_said": rec["success"], "host_check": bool(check.get("pass")),
            "detail": check.get("detail", ""), "path": rec["path"], "model_calls": rec["model_calls"], "programs": rec.get("programs", 0),
            "failed_programs": rec.get("failed_programs", 0), "seconds": rec["seconds"], "cost_usd": rec["cost_usd"]}
@@ -241,6 +242,12 @@ async def amain(argv):
     label = "run"
     if "--label" in argv:
         i = argv.index("--label"); label = argv[i + 1]; argv = argv[:i] + argv[i + 2:]
+    if "--check" in argv:  # only the host's checks (after a checker fix: what the agent left is still on the phone)
+        for k in [a for a in argv if a in TASKS]:
+            t = {kk: v.replace("{token}", TOKEN) for kk, v in TASKS[k].items()}
+            ok, result, error = await host(t["check"])
+            print(f"[{k}] check: {result if ok else 'FAILED ' + str(error)[:500]}", flush=True)
+        return
     fresh = "--replay" not in argv
     keys = [a for a in argv if a in TASKS] or (list(TASKS) if "--all" in argv else CORE)
     rows = []

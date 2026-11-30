@@ -229,7 +229,7 @@ index 1f97f94..3b4ce10 100644
          },
          "required": [
 diff --git a/src/device.mjs b/src/device.mjs
-index 2444b9a..b2669f3 100644
+index 2444b9a..5bea28c 100644
 --- a/src/device.mjs
 +++ b/src/device.mjs
 @@ -31,6 +31,12 @@ const platformTools = new Set(['start_simulator', 'shut_down_simulator', 'start_
@@ -278,14 +278,15 @@ index 2444b9a..b2669f3 100644
      const result = await this.viewport();
      if (this.inBatch) this.batchViewportVerified = true;
      return result;
-@@ -588,7 +601,13 @@ export class Devices {
+@@ -588,7 +601,14 @@ export class Devices {
            const data = extension === '.png' ? frame.original : await sharp(frame.original).jpeg({quality:95}).toBuffer();
            await writeFile(path,data,{flag:args.overwrite?'w':'wx',mode:0o600}); return text({path,bytes:data.length});
          }
 -        case 'list_elements': return text(await this.recognize(args));
 +        case 'list_elements': {
 +          if (args.fast === true) {
-+            const seen = await this.structure(0), size = this.size;
++            // (an app whose screen never holds still may never answer; the caller falls back to OCR after wait_ms)
++            const seen = await deadline(Number(args.wait_ms) > 0 ? Number(args.wait_ms) : 20000, () => this.structure(0)), size = this.size;
 +            return text({ source: 'accessibility', width: size?.width, height: size?.height, foreground: seen.foreground, elements: seen.elements.map(slim) });
 +          }
 +          return text(await this.recognize(args));
