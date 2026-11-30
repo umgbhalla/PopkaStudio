@@ -20,7 +20,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 HERE = Path(__file__).resolve().parent
-POKI = Path(os.environ.get("POKI_DIR", "/Users/zeus/hub/iphone-agents/poki"))
+POKI = Path(os.environ.get("POKI_DIR", str(Path(__file__).resolve().parent / "poki")))  # the submodule (umgbhalla/poki, branch popka)
 OUT = HERE / "runs"
 ENV = HERE.parent.parent / ".env"
 for line in ENV.read_text().splitlines() if ENV.exists() else []:

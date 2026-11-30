@@ -48,9 +48,16 @@ benchmark's table per iteration: BENCH.md.
 
 ## Poki
 
-Clone to /Users/zeus/hub/iphone-agents/poki, `npm ci`, fetch idevice at bin/setup's revision into .deps/idevice,
-`git apply` patches/poki.patch, `./bin/build-native`, then `./pokid.sh`. Poki is AGPL: it runs beside this code as its
-own process; nothing of it is copied here (the patch is a patch to it).
+Poki is a git submodule at `agent/iphone/poki`: our fork https://github.com/umgbhalla/poki, branch `popka` (upstream
+JosssphZhou/poki plus our patches: one held virtual keyboard per input session, fast paths, env-tunable limits).
+
+    git submodule update --init agent/iphone/poki
+    cd agent/iphone/poki && npm ci
+    rev=$(sed -n 's/^revision=//p' bin/setup); git init -q .deps/idevice && git -C .deps/idevice fetch -q --depth 1 https://github.com/jkcoxson/idevice.git $rev && git -C .deps/idevice checkout -q FETCH_HEAD
+    (cd .deps/idevice && cargo build --locked --release -p idevice-tools --bin idevice-tools --bin idevice_id)
+    ./bin/build-native && cd .. && ./pokid.sh
+
+To change Poki: commit in `agent/iphone/poki` on `popka`, push to the fork, then commit the new submodule pointer here.
 
 ## Safety rules the code holds (not only the prompt)
 

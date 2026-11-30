@@ -11,7 +11,7 @@ compact text (~1 line per element) plus a 300 px picture, and one 'do' can carry
 Program, not clicks (2026-11-30, the user): one model turn writes a whole flow with its own waits and checks;
 Poki runs it in a sandbox (60 calls / 120 s) and stops at the first action whose delivery is unknown.
 
-Needs Poki's daemon running in its folder:  cd /Users/zeus/hub/iphone-agents/poki && npm start
+Needs Poki's daemon running in its folder:  cd agent/iphone/poki && npm start
 Then:
   agent3.py "open Notes and add a note saying hi"
 """
@@ -22,7 +22,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 HERE = Path(__file__).resolve().parent
-POKI = Path(os.environ.get("POKI_DIR", "/Users/zeus/hub/iphone-agents/poki"))
+POKI = Path(os.environ.get("POKI_DIR", str(Path(__file__).resolve().parent / "poki")))  # the submodule (umgbhalla/poki, branch popka)
 OUT = HERE / "runs"
 ENV = HERE.parent.parent / ".env"
 for line in ENV.read_text().splitlines() if ENV.exists() else []:
