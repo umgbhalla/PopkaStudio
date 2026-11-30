@@ -42,7 +42,9 @@ check fails). Return from the program the exact on-screen text that proves the r
 fixed sequence. Only fall back to single reads when a program stops and you need to see why.
 App ids: Notes com.apple.mobilenotes, Settings com.apple.Preferences, Safari com.apple.mobilesafari, Messages
 com.apple.MobileSMS, Reminders com.apple.reminders, Calendar com.apple.mobilecal, Music com.apple.Music.
-Use only labels you have observed; 'sent' is not 'happened'. Finish with done and the exact proof text.
+Use only labels you have observed; 'sent' is not 'happened'. Inside run_code, numbers are numbers, not strings.
+run_code tools (exact argument names; anything else is rejected):
+{API} Finish with done and the exact proof text.
 Never delete, send, buy, call or change settings unless the task says so."""
 
 VERIFY = """You are an independent verifier of a phone automation run. You get the task, the agent's claim and a
@@ -55,6 +57,59 @@ WANT = ["run_code", "batch_commands", "list_elements", "take_screenshot"]  # pro
 DONE = {"name": "done", "description": "Finish. An independent verifier re-reads the phone and checks your claim.",
         "input_schema": {"type": "object", "properties": {"summary": {"type": "string"}, "evidence": {"type": "string"},
                                                           "success": {"type": "boolean"}}, "required": ["summary", "success"]}}
+
+
+SHEET_TOOLS = ["launch_app", "tap_text", "tap", "fill", "type_text", "press_key", "wait_for", "scroll_to", "scroll", "swipe",
+               "go_back", "list_elements", "handle_alert", "press_button", "long_press", "wait"]
+
+
+def api_sheet():
+    """'name({arg: type, opt?: type})' per tool, from Poki's catalog: run_code's tools.<name>(args) take exactly these."""
+    cat = {t["name"]: t for t in json.loads((POKI / "src/data/tools.json").read_text())["tools"]}
+    skip = {"device", "lease_id", "return_observation", "post_action_ocr", "language", "locale", "arguments", "environment"}
+    rows = []
+    for n in SHEET_TOOLS:
+        s = cat[n]["inputSchema"]
+        req = set(s.get("required", []))
+        args = []
+        for k, v in s.get("properties", {}).items():
+            if k in skip:
+                continue
+            ty = v.get("type", "any")
+            if "enum" in v:
+                e = [str(x) for x in v["enum"]]
+                ty = "|".join(x for x in e if len(x) > 1) + ("|<one letter or digit>" if any(len(x) == 1 for x in e) else "")
+            args.append(f"{k}{'' if k in req else '?'}: {ty}")
+        rows.append(f"tools.{n}({{{', '.join(args)}}})")
+    return "\n".join(rows)
+
+
+def compact_receipt(text):
+    """run_code / batch JSON -> one line per call + the program's return value (the raw JSON was ~140k tokens a run)."""
+    try:
+        d = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(d, dict) or "calls" not in d:
+        return text
+    rows = []
+    for c in d.get("calls", []):
+        rec = str(c.get("receipt") or c.get("error") or "")
+        try:
+            r = json.loads(rec)
+            rec = ", ".join(f"{k}={r[k]}" for k in ("sent", "outcome", "matched", "text_verified", "screen_change_verified", "error") if k in r) or rec[:80]
+        except ValueError:
+            rec = rec[:160]
+        rows.append(f"call {c.get('call')}: {c.get('tool')} {c.get('elapsed_ms')}ms {'ERROR' if c.get('isError') else 'ok'} {rec}")
+    for k in ("stop_reason", "next", "script_error", "error"):
+        if d.get(k):
+            rows.append(f"{k}: {d[k]}")
+    if "result" in d:
+        res = d["result"]
+        rows.append("returned: " + (compact(json.dumps(res)) if isinstance(res, dict) and "elements" in res else json.dumps(res)[:3000]))
+    if d.get("logs"):
+        rows.append("logs: " + " | ".join(map(str, d["logs"]))[:1500])
+    return "\n".join(rows)
 
 
 def compact(text):
@@ -77,12 +132,31 @@ def compact(text):
     return "\n".join(rows)
 
 
+def looks_locked(blocks):
+    """Lock screen: no app in front, or a passcode prompt (the elements say so; a short read is enough)."""
+    text = " ".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+    return "app: None" in text or "app:  " in text or "Passcode" in text
+
+
+async def unlock(mcp):
+    """Wake, swipe up, type the passcode on the keypad (digits are buttons labelled 0-9), wait for it to go."""
+    code = os.environ.get("IPHONE_PASSCODE", "")
+    if not code:
+        raise SystemExit("phone is locked and IPHONE_PASSCODE is not set in .env")
+    program = ("async () => { await tools.press_button({button: 'home'}); await tools.wait({seconds: 1});"
+               " try { await tools.swipe({from_x: 201, from_y: 860, to_x: 201, to_y: 300}); } catch (e) {}"
+               " await tools.wait({seconds: 1});"
+               " for (const d of input.code) await tools.tap_text({text: d});"
+               " await tools.wait({seconds: 1.5}); return 'ok'; }")
+    await mcp.call_tool("run_code", {"code": program, "input": {"code": code}})
+
+
 def to_blocks(result):
     """MCP tool result -> Anthropic tool_result content (text + image)."""
     out = []
     for c in result.content:
         if c.type == "text":
-            out.append({"type": "text", "text": compact(c.text)})
+            out.append({"type": "text", "text": compact_receipt(compact(c.text))})
         elif c.type == "image":
             out.append({"type": "image", "source": {"type": "base64", "media_type": getattr(c, "mime_type", None) or getattr(c, "mimeType", "image/jpeg"), "data": c.data}})
     return out or [{"type": "text", "text": "(empty)"}]
@@ -143,6 +217,10 @@ async def run(task, max_turns=20, max_retries=2):
             return to_blocks(res), time.time() - t
 
         first, secs = await call("list_elements", {})
+        if looks_locked(first):
+            print("[ 0] phone is locked: unlocking with IPHONE_PASSCODE from .env")
+            await unlock(mcp)
+            first, secs = await call("list_elements", {})
         print(f"[ 0] list_elements {secs:.1f}s")
         msgs = [{"role": "user", "content": [{"type": "text", "text": f"Task: {task}\nCurrent screen:"}, *first]}]
         retries = 0
@@ -151,7 +229,7 @@ async def run(task, max_turns=20, max_retries=2):
             t = time.time()
             resp = await client.messages.create(
                 model=MODEL, max_tokens=1500, tools=tools, messages=msgs,
-                system=[{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}],
+                system=[{"type": "text", "text": SYSTEM.replace("{API}", api_sheet()), "cache_control": {"type": "ephemeral"}}],
                 extra_body={"output_config": {"effort": EFFORT}})
             meter.add(resp.usage)
             think = time.time() - t
