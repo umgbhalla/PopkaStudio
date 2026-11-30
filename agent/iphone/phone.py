@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""phone.py - the iPhone agent, as designed in docs/agent/IPHONE-CONTROL-DESIGN.md.
+"""phone.py - the iPhone agent (docs/agent/IPHONE-CONTROL-DESIGN.md, upgraded 2026-11-30: FABLE-UPGRADE.md).
 
   router  -> a saved flow for this task?  replay it: no model, no tokens
-  planner -> else read once, write ONE program (Poki run_code), repeat only when a program stops
-  verify  -> the proof text the program returned must be on a fresh read (no model); a model only without proof
-  flows   -> a verified run's programs are saved; the next identical task replays them
+  planner -> else read once, write ONE program per turn; the program is built from blocks, verbs and app skills
+             (skills.js, the prelude in front of every program), never from coordinates
+  verify  -> the proof text the planner names must be on a fresh read (no model); a model only without proof
+  flows   -> a run that needed one program saves it; the next identical task replays it
 
-The phone is driven by Poki's daemon (unmodified, USB, no app on the phone): start it in its folder with npm start.
+The phone is driven by Poki's daemon (USB, no app on the phone): start it with ./pokid.sh.
   phone.py "open Notes and write a note saying hi"        # plan or replay
   phone.py --fresh "..."                                   # ignore a saved flow
   phone.py flows                                           # list saved flows
@@ -29,53 +30,15 @@ for line in ENV.read_text().splitlines() if ENV.exists() else []:
 MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 EFFORT = os.environ.get("ANTHROPIC_EFFORT", "low")
 PRICE = {"in": 2.0, "cache_read": 0.10, "cache_write": 2.50, "out": 10.0}  # USD / MTok, Sonnet 5.5
-SHEET_TOOLS = ["launch_app", "tap_text", "tap", "fill", "type_text", "press_key", "wait_for", "scroll_to", "scroll",
-               "swipe", "go_back", "list_elements", "handle_alert", "press_button", "long_press", "wait"]
 
 
 # ---------------------------------------------------------------- the phone (Poki over MCP) ---------------------------
-
-def api_sheet():
-    """tools.<name>({args}) per tool, from Poki's own catalog: exact names (the model guessed {app} and x2/y2 before)."""
-    cat = {t["name"]: t for t in json.loads((POKI / "src/data/tools.json").read_text())["tools"]}
-    skip = {"device", "lease_id", "return_observation", "post_action_ocr", "language", "locale", "arguments", "environment"}
-    rows = []
-    for n in SHEET_TOOLS:
-        s = cat[n]["inputSchema"]
-        req = set(s.get("required", []))
-        args = []
-        for k, v in s.get("properties", {}).items():
-            if k in skip:
-                continue
-            ty = v.get("type", "any")
-            if "enum" in v:
-                e = [str(x) for x in v["enum"]]
-                ty = "|".join(x for x in e if len(x) > 1) + ("|<a letter or digit>" if any(len(x) == 1 for x in e) else "")
-            args.append(f"{k}{'' if k in req else '?'}: {ty}")
-        rows.append(f"tools.{n}({{{', '.join(args)}}})")
-    return "\n".join(rows)
-
-
-def row(e):
-    """One element as the model reads it: label and value apart, so a label pastes straight into tap_text."""
-    f = e.get("frame") or {}
-    val = e.get("value")
-    flags = (" sel" if e.get("selected") else "") + (" focus" if e.get("focused") else "") + ("" if e.get("enabled", True) else " off")
-    return (f'{e.get("ref")} {e.get("role")} "{str(e.get("label") or "")[:100]}"'
-            + (f' val="{str(val)[:60]}"' if val not in (None, "") else "")
-            + f' [{round(f.get("x", 0))},{round(f.get("y", 0))},{round(f.get("width", 0))},{round(f.get("height", 0))}]{flags}')
-
-
-def key(e):
-    return (e.get("role"), str(e.get("label") or ""), str(e.get("value") or ""))
-
 
 class Phone:
     """The phone API the planner sees: observe (full or diff), run a program, receipts as one line per call."""
 
     def __init__(self, mcp):
         self.mcp = mcp
-        self.last = None  # {"app":..., "keys": set} of the previous read, for diffs
 
     async def call(self, name, args):
         res = await self.mcp.call_tool(name, args)
@@ -83,38 +46,75 @@ class Phone:
         return "\n".join(texts), bool(getattr(res, "isError", False))
 
     async def read(self):
-        text, err = await self.call("list_elements", {})
+        """A raw read (Poki's fast path: accessibility only), for the host's own checks (lock screen)."""
+        text, err = await self.call("list_elements", {"fast": True})
         try:
             d = json.loads(text)
         except ValueError:
             return {"app": None, "elements": [], "error": text[:300]}
         els = [e for e in d.get("elements", []) if e.get("role") != "Application" and (e.get("label") or e.get("value"))]
-        return {"app": (d.get("foreground") or {}).get("name"), "bundle": (d.get("foreground") or {}).get("bundle_id"),
-                "size": (d.get("width"), d.get("height")), "elements": els}
+        return {"app": (d.get("foreground") or {}).get("name"), "elements": els}
 
     async def observe(self, full=False):
-        """Full list on the first read or an app change; otherwise only what changed (+ new, - gone)."""
-        r = await self.read()
-        keys = {key(e) for e in r["elements"]}
-        rows = [row(e) for e in r["elements"]]
-        if full or not self.last or self.last["app"] != r["app"]:
-            omitted = max(0, len(rows) - 120)
-            out = [f"app: {r['app']}  screen {r['size'][0]}x{r['size'][1]} pt  ({len(rows)} elements)"] + rows[:120]
-            if omitted:
-                out.append(f"... {omitted} more (observe full=true shows all)")
-        else:
-            new = [row(e) for e in r["elements"] if key(e) not in self.last["keys"]]
-            gone = [f'- {k[0]} "{k[1]}"' for k in self.last["keys"] - keys]
-            out = [f"app: {r['app']}  (diff since last read)"] + [f"+ {x}" for x in new] + gone[:40]
-            if not new and not gone:
-                out.append("no change")
-            out.append("(refs: " + " ".join(f'{e.get("ref")}="{str(e.get("label"))[:20]}"' for e in r["elements"][:60]) + ")")
-        self.last = {"app": r["app"], "keys": keys}
-        return "\n".join(out), r
+        """The screen as the rows a program sees (same words, same regions), so what the planner reads is what a
+        selector matches."""
+        rec, raw, err = await self.run("async () => rows(140)")
+        ok, result, error, steps, screen = parse_run(raw)
+        return (result if ok and isinstance(result, str) else f"(could not read the screen: {error})"), None
 
-    async def run(self, code, input=None):
-        text, err = await self.call("run_code", {"code": code, **({"input": input} if input is not None else {})})
-        return receipt(text), text, err
+    async def run(self, code, input=None, prelude=True, seconds=600, host=False):
+        """One program. With the prelude (skills.js) the program gets blocks, verbs and skills, and a failure comes
+        back with the steps taken and the screen it died on, so the planner can repair it without another read."""
+        src = wrap(code, host) if prelude else code
+        text, err = await self.call("run_code", {"code": src, "timeout_seconds": seconds, "max_tool_calls": 1500,
+                                                 **({"input": input} if input is not None else {})})
+        return (receipt2(text) if prelude else receipt(text)), text, err
+
+
+SKILLS = HERE / "skills.js"
+
+
+def as_arrow(code):
+    """The model's program as one async arrow function (it may send a bare body or fenced code)."""
+    c = code.strip()
+    c = re.sub(r"^```[a-z]*\n|\n```$", "", c).strip()
+    if re.match(r"^(async\s+)?(\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>", c) or re.match(r"^async\s+function\b", c):
+        return c.rstrip(";")
+    return "async () => {\n" + c + "\n}"
+
+
+def wrap(code, host=False):
+    extra = (HERE / "bench_host.js").read_text() if host else ""  # (the benchmark's own setup/checks: it may delete its items)
+    return ("async () => {\n" + SKILLS.read_text() + "\n" + extra + "\nconst __main = (" + as_arrow(code) + ");\n"
+            "try { const __r = await __main(); return {ok: true, result: __r === undefined ? null : __r, steps: __log, reads: S.reads, inputs: S.inputs}; }\n"
+            "catch (e) { let screen = ''; try { screen = rowsOf(await read(true), 70); } catch (_) {}\n"
+            "  return {ok: false, error: String((e && e.message) || e), steps: __log, screen, reads: S.reads, inputs: S.inputs}; }\n}")
+
+
+def parse_run(text):
+    """(ok, result, error, steps, screen) of a prelude program, whatever way it ended."""
+    try:
+        d = json.loads(text)
+    except ValueError:
+        return False, None, text[:1500], [], ""
+    r = d.get("result")
+    if isinstance(r, dict) and "ok" in r and "steps" in r:
+        return bool(r["ok"]), r.get("result"), r.get("error"), r.get("steps") or [], r.get("screen") or ""
+    why = d.get("script_error") or d.get("stop_reason") or d.get("error") or "the program did not return"
+    stopped = d.get("stopped_step") or {}
+    return False, None, f"{why}: {d.get('next') or ''} {json.dumps(stopped)[:300] if stopped else ''}".strip(), [], ""
+
+
+def receipt2(text):
+    ok, result, error, steps, screen = parse_run(text)
+    out = ["steps:"] + ["  " + s for s in steps[-80:]]
+    if ok:
+        out.append("returned: " + json.dumps(result, ensure_ascii=False)[:6000])
+    else:
+        out.append("FAILED: " + str(error)[:3000])
+        if screen and "Screen now:" not in str(error):
+            out.append("Screen now:\n" + screen)
+    return "\n".join(out)
 
 
 def receipt(text):
@@ -147,6 +147,9 @@ def ok_run(raw):
         d = json.loads(raw)
     except ValueError:
         return False
+    r = d.get("result")
+    if isinstance(r, dict) and "ok" in r and "steps" in r:
+        return bool(r["ok"])
     return not (d.get("stop_reason") or d.get("script_error"))
 
 
@@ -177,38 +180,7 @@ def save_flow(task, programs, proof, app, meta):
 
 # ---------------------------------------------------------------- the planner ------------------------------------------
 
-SYSTEM = """You operate the user's real iPhone (iOS 27) as a programmer, not a clicker.
-Tools: observe (the screen as rows: ref Role "label" val="value" [x,y,w,h]; after the first read only a diff),
-run (ONE JavaScript program, an async arrow function, executed on the phone host), screenshot (only when the rows
-cannot tell you something visual), done.
-Method: read the rows, plan the whole task, write ONE program that does all of it and checks itself: after each step
-await tools.wait_for({text}) for what must appear (throw if it does not), and at the end return
-{proof: "<exact on-screen text that proves the task is done>"}. Target elements by their exact label text
-(tap_text / fill field), never by refs inside programs (refs die after any input). tap_text({text, verify: false})
-is faster when a wait_for follows. Numbers are numbers. There are no timers: await tools.wait({seconds}).
-The proof must be stable text (no clock times or counts that change).
-If a program stops, read its receipt, observe, and write a corrected program. Then call done with the proof.
-A hardware keyboard stays attached for the run, so keyboard shortcuts are the fastest actions:
-press_key({key: 'n', modifiers: ['command']}) makes a new item in Notes/Reminders/Mail, 'f'+command searches,
-'escape' closes or goes back; text goes in with type_text (pasted, verified). Prefer them over tap chains.
-Never delete, send, buy, call or change settings unless the task says so. Never type a passcode.
-App ids: Notes com.apple.mobilenotes, Settings com.apple.Preferences, Safari com.apple.mobilesafari, Messages
-com.apple.MobileSMS, Reminders com.apple.reminders, Calendar com.apple.mobilecal, Music com.apple.Music.
-The program's tools (exact argument names; anything else is rejected):
-{API}"""
-
-TOOLS = [
-    {"name": "observe", "description": "Read the screen: rows, or a diff since the last read. full=true for every row.",
-     "input_schema": {"type": "object", "properties": {"full": {"type": "boolean"}}}},
-    {"name": "run", "description": "Run ONE program: code is an async arrow function using await tools.<name>({...}); input is optional JSON it reads as input. Returns one line per device call and the program's return value.",
-     "input_schema": {"type": "object", "properties": {"code": {"type": "string"}, "input": {}}, "required": ["code"]}},
-    {"name": "screenshot", "description": "A small picture of the screen, only when rows cannot answer a visual question.",
-     "input_schema": {"type": "object", "properties": {}}},
-    {"name": "done", "description": "Finish with the exact stable on-screen proof text (it is checked on a fresh read) and replay: ONE clean program that does the whole task again from any screen (launch the app with fresh:true first, then the steps that worked, with waits) and returns {proof}. It is saved and replayed with no model next time.",
-     "input_schema": {"type": "object", "properties": {"proof": {"type": "string"}, "summary": {"type": "string"}, "replay": {"type": "string"},
-                                                       "success": {"type": "boolean"}, "risk": {"type": "string", "enum": ["read_only", "navigation", "side_effect"]}},
-                      "required": ["proof", "summary", "success"]}},
-]
+from prompt import SYSTEM, TOOLS  # noqa: E402  (the planner's whole briefing lives there)
 
 
 class Meter:
@@ -241,67 +213,86 @@ def mark_newest(msgs):
         last[-1]["cache_control"] = {"type": "ephemeral"}
 
 
-async def proof_on_screen(phone, proof, timeout=8):
-    """No-model check: the proof text must be on a fresh read (wait_for, then a substring check on the rows)."""
+async def proof_on_screen(phone, proof, timeout=6):
+    """No-model check: the proof text must be on a fresh read (labels and values, case and spacing forgiven)."""
     if not proof:
         return False
-    text, err = await phone.call("wait_for", {"text": proof, "timeout_seconds": timeout})
-    if not err:
-        return True
-    r = await phone.read()
-    blob = " ".join(f'{e.get("label")} {e.get("value") or ""}' for e in r["elements"])
-    return proof in blob
+    code = """async () => {
+      const want = lc(input.proof), start = Date.now();
+      for (;;) {
+        const t = lc((await screenText(true)).replace(/\\n/g, ' '));
+        if (t.includes(want)) return true;
+        if (Date.now() - start > input.timeout * 1000) return false;
+        await sleep(0.4);
+      }
+    }"""
+    rec, raw, err = await phone.run(code, {"proof": str(proof), "timeout": timeout})
+    ok, result, error, steps, screen = parse_run(raw)
+    return bool(ok and result)
+
+
+MAX_TURNS = int(os.environ.get("PHONE_MAX_TURNS", "12"))
 
 
 async def plan(phone, task, log, meter, hint=None):
     import anthropic
     client = anthropic.AsyncAnthropic()
-    system = [{"type": "text", "text": SYSTEM.replace("{API}", api_sheet()), "cache_control": {"type": "ephemeral"}}]
-    first, _ = await phone.observe(full=True)
-    msgs = [{"role": "user", "content": [{"type": "text", "text": f"Task: {task}\n" + (f"Note: {hint}\n" if hint else "") + "Screen:\n" + first}]}]
-    programs = []
-    for turn in range(1, 13):
+    system = [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}]
+    first, _ = await phone.observe()
+    msgs = [{"role": "user", "content": [{"type": "text", "text": f"Task: {task}\n" + (f"Note: {hint}\n" if hint else "") + "Screen now:\n" + first}]}]
+    programs, failures = [], 0
+    for turn in range(1, MAX_TURNS + 1):
         mark_newest(msgs)
         t = time.time()
-        r = await client.messages.create(model=MODEL, max_tokens=2000, system=system, tools=TOOLS, messages=msgs,
+        r = await client.messages.create(model=MODEL, max_tokens=6000, system=system, tools=TOOLS, messages=msgs,
                                          extra_body={"output_config": {"effort": EFFORT}})
         meter.add(r.usage)
         think = time.time() - t
         msgs.append({"role": "assistant", "content": [b.model_dump(exclude_none=True) for b in r.content]})
         uses = [b for b in r.content if b.type == "tool_use"]
         if not uses:
-            return None, programs
+            if r.stop_reason == "max_tokens":
+                msgs.append({"role": "user", "content": [{"type": "text", "text": "Your reply was cut off. Call run with a shorter program, or done."}]})
+                continue
+            return None, programs, failures
         results = []
         for u in uses:
             a = u.input
             t1 = time.time()
             if u.name == "done":
-                log(f"[{turn}] think {think:.1f}s  done proof={a.get('proof')!r}")
-                return a, programs
+                log(f"[{turn}] think {think:.1f}s  done success={a.get('success')} proof={a.get('proof')!r} answer={json.dumps(a.get('answer'), ensure_ascii=False)[:300]}")
+                return a, programs, failures
             if u.name == "observe":
-                text, _ = await phone.observe(full=bool(a.get("full")))
+                text, _ = await phone.observe()
                 results.append({"type": "tool_result", "tool_use_id": u.id, "content": text})
             elif u.name == "run":
-                rec, raw, err = await phone.run(a["code"], a.get("input"))
-                if ok_run(raw):
-                    programs.append({"code": a["code"], "input": a.get("input")})
-                results.append({"type": "tool_result", "tool_use_id": u.id, "content": rec, **({"is_error": True} if not ok_run(raw) else {})})
+                await unlock_if_locked(phone, log, quiet=True)
+                rec, raw, err = await phone.run(a.get("code", ""))
+                good = ok_run(raw)
+                programs.append({"code": a.get("code", ""), "ok": good})
+                failures += 0 if good else 1
+                results.append({"type": "tool_result", "tool_use_id": u.id, "content": rec, **({} if good else {"is_error": True})})
             elif u.name == "screenshot":
-                res = await phone.mcp.call_tool("take_screenshot", {"max_width": 300})
+                res = await phone.mcp.call_tool("take_screenshot", {"max_width": 400})
                 img = [c for c in res.content if c.type == "image"]
                 content = [{"type": "image", "source": {"type": "base64", "media_type": getattr(img[0], "mime_type", None) or getattr(img[0], "mimeType", "image/jpeg"), "data": img[0].data}}] if img else "no image"
                 results.append({"type": "tool_result", "tool_use_id": u.id, "content": content})
-            first_line = results[-1]["content"] if isinstance(results[-1]["content"], str) else "(image)"
-            log(f"[{turn}] think {think:.1f}s  {u.name} {json.dumps(a)[:140]}  -> {time.time()-t1:.1f}s  {first_line[:200].replace(chr(10), ' | ')}")
+            else:
+                results.append({"type": "tool_result", "tool_use_id": u.id, "content": f"unknown tool {u.name}", "is_error": True})
+            shown = results[-1]["content"] if isinstance(results[-1]["content"], str) else "(image)"
+            log(f"[{turn}] think {think:.1f}s  {u.name}  -> {time.time()-t1:.1f}s")
+            if u.name == "run":
+                log("    | " + a.get("code", "").replace("\n", "\n    | "))
+            log("    " + shown[:3500].replace("\n", "\n    "))
         msgs.append({"role": "user", "content": results})
-    return None, programs
+    return None, programs, failures
 
 
 async def verify_with_model(phone, task, claim, meter):
     """Only when there is no proof text on screen: text-only, small."""
     import anthropic
     client = anthropic.AsyncAnthropic()
-    rows, _ = await phone.observe(full=True)
+    rows, _ = await phone.observe()
     r = await client.messages.create(
         model=MODEL, max_tokens=200, extra_body={"output_config": {"effort": EFFORT}},
         system="Independent verifier. From the fresh screen rows only, is the task's end state achieved? Default false. JSON only: {\"verified\": bool, \"evidence\": \"...\"}",
@@ -340,10 +331,10 @@ async def main(task, fresh=False):
             okay = True
             for p in flow["programs"]:
                 rec, raw, err = await phone.run(p["code"], p.get("input"))
-                log("  " + rec.replace("\n", "\n  ")[:600])
+                log("  " + rec.replace("\n", "\n  ")[:1500])
                 if not ok_run(raw):
                     okay = False
-                    hint = f"A saved flow for this task failed: {rec[-400:]}"
+                    hint = f"A saved program for this task failed like this (repair it):\n{rec[-1500:]}\nThe saved program:\n{p['code']}"
                     break
             if okay and await proof_on_screen(phone, flow["proof"]):
                 flow["replays"] += 1
@@ -351,52 +342,86 @@ async def main(task, fresh=False):
                 return finish(task, path, True, {"proof": flow["proof"], "summary": "replayed a saved flow"}, "proof on screen (no model)", meter, t0, lines)
             log("[replay] failed: the planner repairs it")
             path = "repair"
-        claim, programs = await plan(phone, task, log, meter, hint)
+        claim, programs, failures = await plan(phone, task, log, meter, hint)
         if not claim or not claim.get("success"):
-            return finish(task, path, False, claim, "planner gave up", meter, t0, lines)
-        if await proof_on_screen(phone, claim.get("proof")):
+            return finish(task, path, False, claim, "planner gave up", meter, t0, lines, programs)
+        if claim.get("proof") and await proof_on_screen(phone, claim.get("proof")):
             how, ok = "proof on screen (no model)", True
         else:
             v = await verify_with_model(phone, task, claim, meter)
             how, ok = f"model verifier: {v.get('evidence')}", bool(v.get("verified"))
-        replay = claim.get("replay")
-        if ok and replay:
-            p = save_flow(task, [{"code": replay, "input": None}], claim.get("proof"), phone.last and phone.last.get("app"), claim)
-            log(f"[flow] saved {p.name}: the planner's replay program ({len(replay)} chars)")
-        return finish(task, path, ok, claim, how, meter, t0, lines)
+        # A flow is the ONE program that did the whole task (a run patched together from several is not replayable).
+        good = [p for p in programs if p["ok"]]
+        if ok and len(good) == 1 and claim.get("proof"):
+            p = save_flow(task, [{"code": good[0]["code"], "input": None}], claim.get("proof"), None, claim)
+            log(f"[flow] saved {p.name}: the program that did it ({len(good[0]['code'])} chars)")
+        return finish(task, path, ok, claim, how, meter, t0, lines, programs)
 
 
 def is_locked(r):
-    """Lock screen (read 2026-11-30): app name blank (' ', SpringBoard pid), only the date, the time and
-    'Show Notifications'; the keypad adds 'Enter Passcode'."""
+    """Lock screen by its look (read 2026-11-30): app name blank, only the date, the time and 'Show Notifications';
+    the keypad adds 'Enter Passcode'. Only the fallback: an app may run OVER the lock screen (Calculator did)."""
     labels = {str(e.get("label") or "") for e in r["elements"]}
     blank = not (r["app"] or "").strip()
     return "Enter Passcode" in labels or "Passcode" in " ".join(labels) or (blank and "Show Notifications" in labels)
 
 
+UDID = None
+
+
+async def device_locked(phone):
+    """Apple's own answer (devicectl lockState, ~0.6 s): passcodeRequired is true exactly while the phone is locked."""
+    global UDID
+    try:
+        if UDID is None:
+            text, _ = await phone.call("get_device_info", {})
+            UDID = json.loads(text).get("id") or ""
+        if UDID:
+            p = await asyncio.create_subprocess_exec("xcrun", "devicectl", "device", "info", "lockState", "--device", UDID,
+                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, cwd="/tmp")
+            out, _ = await asyncio.wait_for(p.communicate(), 8)
+            m = re.search(r"passcodeRequired:\s*(true|false)", out.decode())
+            if m:
+                return m.group(1) == "true"
+    except (OSError, ValueError, asyncio.TimeoutError):
+        pass
+    return is_locked(await phone.read())
+
+
 UNLOCK = """async () => {
-  await tools.press_button({button: 'home'});
-  await tools.wait({seconds: 0.8});
-  let keypad = false;
-  try { await tools.wait_for({text: 'Enter Passcode', timeout_seconds: 1.5}); keypad = true; } catch (e) {}
-  if (!keypad) {
-    await tools.swipe({from_x: 201, from_y: 860, to_x: 201, to_y: 250, duration_ms: 300});
-    try { await tools.wait_for({text: 'Enter Passcode', timeout_seconds: 3}); keypad = true; } catch (e) {}
+  // Wake to the keypad, read it ONCE, tap the digits from that one read (no step log: the digits stay off the record).
+  const keypad = async t => !!(await waitFor({label: 'Enter Passcode'}, {timeout: t, optional: true}))
+    || !!(await waitFor({label: /passcode/i}, {timeout: 0, optional: true}));
+  let snapNow = await read(true);
+  if (!query(snapNow, {label: /passcode/i}).length) {
+    await tools.press_button({button: 'home', verify: false}); touched();
+    if (!(await keypad(2.5))) {
+      await tools.swipe({from_x: S.W / 2, from_y: S.H - 14, to_x: S.W / 2, to_y: S.H * 0.3, duration_ms: 300, verify: false}); touched();
+      if (!(await keypad(3))) return {keypad: false};
+    }
   }
-  if (!keypad) return {keypad: false};
-  for (const d of input.code) await tools.tap_text({text: d, verify: false});
-  try { await tools.wait_for({text: 'Enter Passcode', gone: true, timeout_seconds: 4}); } catch (e) {}
+  // Every digit is tapped only on a keypad read just before it. (2026-11-30: tapping all six from one read hit
+  // home-screen icons when the phone unlocked part-way, and opened an app.)
+  let n = 0;
+  for (const d of input.code) {
+    const snap = await read(true);
+    if (!query(snap, {label: /passcode/i}).length) break;
+    const l = query(snap, {label: d, exact: true}).filter(e => e.cy > S.H * 0.3);
+    if (!l.length) return {keypad: true, digit_missing: true};
+    await tools.tap({x: l[0].cx, y: l[0].cy, verify: false}); touched(); n++;
+  }
+  await waitFor({label: /passcode/i}, {gone: true, timeout: 4, optional: true});
+  __log.length = 0;
   return {keypad: true};
 }"""
 
 
-async def unlock_if_locked(phone, log):
+async def unlock_if_locked(phone, log, quiet=False):
     """The host unlocks, checks it worked, tries twice; the model never sees the passcode."""
     for attempt in (1, 2, 3):
-        r = await phone.read()
-        if not is_locked(r):
+        if not await device_locked(phone):
             if attempt > 1:
-                log(f"[host] unlocked (app in front: {r['app']!r})")
+                log("[host] unlocked")
             return
         code = os.environ.get("IPHONE_PASSCODE", "")
         if not code:
@@ -405,7 +430,7 @@ async def unlock_if_locked(phone, log):
             raise SystemExit("could not unlock the phone (still on the lock screen after two tries)")
         log(f"[host] locked: unlocking (try {attempt})")
         rec, raw, err = await phone.run(UNLOCK, {"code": code})
-        log("  " + rec.replace("\n", " | ")[:300])
+        log("  " + rec.replace("\n", " | ")[:200])
 
 
 class KeepAwake:
@@ -427,12 +452,13 @@ class KeepAwake:
             self.p.terminate()
 
 
-def finish(task, path, ok, claim, how, meter, t0, lines):
-    rec = {"task": task, "path": path, "success": ok, "claim": claim, "verified_by": how, "model_calls": meter.calls,
+def finish(task, path, ok, claim, how, meter, t0, lines, programs=None):
+    rec = {"task": task, "path": path, "success": ok, "claim": claim, "verified_by": how, "model": MODEL, "effort": EFFORT, "model_calls": meter.calls,
+           "programs": len(programs or []), "failed_programs": len([p for p in programs or [] if not p["ok"]]),
            "seconds": round(time.time() - t0, 1), "tokens": meter.t, "cost_usd": round(meter.cost(), 4), "log": lines}
-    (RUNS / ("phone-" + time.strftime("%Y%m%d-%H%M%S") + ".json")).write_text(json.dumps(rec, indent=2))
-    print(f"\n{'PASS' if ok else 'FAIL'} [{path}] verified by {how}\nmodel calls={meter.calls}  {rec['seconds']}s  "
-          f"tokens={meter.t}  cost={rec['cost_usd']} USD")
+    (RUNS / ("phone-" + time.strftime("%Y%m%d-%H%M%S") + ".json")).write_text(json.dumps(rec, indent=2, ensure_ascii=False))
+    print(f"\n{'PASS' if ok else 'FAIL'} [{path}] verified by {how}\nmodel calls={meter.calls}  programs={rec['programs']} ({rec['failed_programs']} failed)  "
+          f"{rec['seconds']}s  tokens={meter.t}  cost={rec['cost_usd']} USD")
     return rec
 
 

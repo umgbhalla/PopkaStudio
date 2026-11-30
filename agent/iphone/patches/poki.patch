@@ -1,0 +1,320 @@
+diff --git a/native/bridge/src/main.rs b/native/bridge/src/main.rs
+index 69dd43f..50de774 100644
+--- a/native/bridge/src/main.rs
++++ b/native/bridge/src/main.rs
+@@ -124,6 +124,21 @@ struct InputMedia {
+     ready_at: tokio::time::Instant,
+     last_input: tokio::time::Instant,
+     last_activity: tokio::time::Instant,
++    // PopkaStudio patch: one virtual keyboard for the whole input session (iOS hides and re-shows its on-screen
++    // keyboard each time a hardware keyboard attaches or detaches, and that was once per key/type request).
++    keyboard: Option<Keyboard>,
++}
++
++async fn media_keyboard<'a>(
++    media: &'a mut Option<InputMedia>,
++    adapter: &mut idevice::tcp::handle::AdapterHandle,
++    rsd: &mut RsdHandshake,
++) -> Result<&'a mut Keyboard> {
++    let m = media.as_mut().ok_or("no input media session")?;
++    if m.keyboard.is_none() {
++        m.keyboard = Some(Keyboard::connect(adapter, rsd).await?);
++    }
++    Ok(m.keyboard.as_mut().unwrap())
+ }
+ 
+ impl InputMedia {
+@@ -161,6 +176,7 @@ impl InputMedia {
+             ready_at,
+             last_input: ready_at,
+             last_activity: ready_at,
++            keyboard: None,
+         })
+     }
+ }
+@@ -182,6 +198,9 @@ fn not_sent_error(
+ 
+ async fn close_input(media: &mut Option<InputMedia>) -> Result<()> {
+     if let Some(mut media) = media.take() {
++        if let Some(mut keyboard) = media.keyboard.take() {
++            let _ = tokio::time::timeout(Duration::from_secs(2), keyboard.close()).await;
++        }
+         let result =
+             tokio::time::timeout(Duration::from_secs(2), media.client.stop_media_stream()).await;
+         media.receivers.shutdown().await;
+@@ -205,9 +224,17 @@ impl Keyboard {
+             .await
+             .map_err(not_sent_error)?;
+         trace("keyboard create");
+-        let service = hid.create_main_keyboard().await.map_err(not_sent_error)?;
++        let mut service = hid.create_main_keyboard().await.map_err(not_sent_error)?;
+         trace("keyboard ready");
+         tokio::time::sleep(Duration::from_millis(150)).await;
++        // (PopkaStudio patch) iOS swaps the soft keyboard for the hardware one on the first report, and the
++        // modifiers of the first chord were lost in that swap (text typed in capitals, a Command-A that only
++        // typed). One lone Shift tap takes the swap; the real keys follow it.
++        let shift = KeyboardUsage::new(0xe1)?;
++        hid.main_keyboard_key_down(&mut service, shift).await.map_err(not_sent_error)?;
++        tokio::time::sleep(Duration::from_millis(40)).await;
++        hid.main_keyboard_key_up(&mut service, shift).await.map_err(not_sent_error)?;
++        tokio::time::sleep(Duration::from_millis(450)).await;
+         Ok(Self { hid, service })
+     }
+     async fn close(&mut self) -> Result<()> {
+@@ -700,7 +727,7 @@ async fn execute_connected(
+     if !request.uses_input_media() {
+         let max_hold = media
+             .as_ref()
+-            .map(|m| m.last_input + remote::INPUT_MEDIA_MAX_READ_HOLD);
++            .map(|m| m.last_input + remote::input_media_max_read_hold());
+         let op = async {
+             if let Request::LaunchApp(request) = request {
+                 return match apps::launch(adapter, rsd, request).await {
+@@ -906,21 +933,19 @@ async fn execute_connected(
+                 modifiers,
+                 count,
+             } => {
+-                let mut keyboard = Keyboard::connect(adapter, rsd).await?;
++                let keyboard = media_keyboard(media, adapter, rsd).await?;
+                 let usages = modifiers
+                     .iter()
+                     .map(|m| modifier_usage(m))
+                     .collect::<Result<Vec<_>>>()?;
+                 let outcome: Result<()> = async {
+                     for _ in 0..count {
+-                        chord(&mut keyboard, key_usage(&key)?, &usages).await?;
++                        chord(keyboard, key_usage(&key)?, &usages).await?;
+                     }
+                     Ok(())
+                 }
+                 .await;
+-                let cleanup = keyboard.close().await;
+                 outcome?;
+-                cleanup?;
+             }
+             Request::Button {
+                 button,
+@@ -941,11 +966,8 @@ async fn execute_connected(
+                 }
+             }
+             Request::TypeKeys { text, clear } => {
+-                let mut keyboard = Keyboard::connect(adapter, rsd).await?;
+-                let outcome = type_keys(&mut keyboard, &text, clear).await;
+-                let cleanup = keyboard.close().await;
+-                outcome?;
+-                cleanup?;
++                let keyboard = media_keyboard(media, adapter, rsd).await?;
++                type_keys(keyboard, &text, clear).await?;
+             }
+             Request::TypeText {
+                 text,
+@@ -953,21 +975,18 @@ async fn execute_connected(
+                 submit,
+                 target,
+             } => {
+-                let mut keyboard = Keyboard::connect(adapter, rsd).await?;
++                let keyboard = media_keyboard(media, adapter, rsd).await?;
+                 let outcome = pasteboard::paste_text(
+                     adapter,
+                     rsd,
+-                    &mut keyboard,
++                    keyboard,
+                     &text,
+                     clear,
+                     submit,
+                     target.as_ref(),
+                 )
+                 .await;
+-                let cleanup = keyboard.close().await;
+-                let result = outcome?;
+-                cleanup?;
+-                return Ok(result);
++                return outcome;
+             }
+         }
+         Ok(json!({"sent":true,"screen_change_verified":false}))
+diff --git a/native/bridge/src/remote.rs b/native/bridge/src/remote.rs
+index 96ba7df..8e756e5 100644
+--- a/native/bridge/src/remote.rs
++++ b/native/bridge/src/remote.rs
+@@ -158,8 +158,8 @@ impl Session {
+     fn input_media_deadline(&self) -> Option<tokio::time::Instant> {
+         let media = self.connection.as_ref()?.media.as_ref()?;
+         Some(
+-            (media.last_activity + INPUT_MEDIA_IDLE_TIMEOUT)
+-                .min(media.last_input + INPUT_MEDIA_MAX_READ_HOLD),
++            (media.last_activity + input_media_idle_timeout())
++                .min(media.last_input + input_media_max_read_hold()),
+         )
+     }
+ 
+@@ -427,6 +427,18 @@ async fn reply(session: &mut Session, line: &str) -> Value {
+ const INPUT_MEDIA_IDLE_TIMEOUT: Duration = Duration::from_secs(1);
+ pub(super) const INPUT_MEDIA_MAX_READ_HOLD: Duration = Duration::from_secs(5);
+ 
++// PopkaStudio patch (2026-11-30): an agent run keeps the input session (and its keyboard) between a model's turns,
++// so the phone's screen-sharing state and the hardware keyboard do not flicker on and off around every action.
++fn env_ms(name: &str, default: Duration) -> Duration {
++    std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok()).map(Duration::from_millis).unwrap_or(default)
++}
++pub(super) fn input_media_idle_timeout() -> Duration {
++    env_ms("POKI_INPUT_IDLE_MS", INPUT_MEDIA_IDLE_TIMEOUT)
++}
++pub(super) fn input_media_max_read_hold() -> Duration {
++    env_ms("POKI_INPUT_READ_HOLD_MS", INPUT_MEDIA_MAX_READ_HOLD)
++}
++
+ async fn with_media_deadline<T>(
+     session: &mut Session,
+     future: impl std::future::Future<Output = T>,
+@@ -1165,6 +1177,7 @@ mod tests {
+             ready_at: now,
+             last_input: now,
+             last_activity: now,
++            keyboard: None,
+         };
+         let (mut connection, phone) = tunnel();
+         // This phone advertises device information and refuses the display query, so the tap also
+@@ -1246,6 +1259,7 @@ mod tests {
+                 ready_at: now,
+                 last_input: now,
+                 last_activity: now,
++            keyboard: None,
+             };
+             drop(display_phone);
+             (media, media_closed)
+@@ -1463,6 +1477,7 @@ mod tests {
+             ready_at: now,
+             last_input: now,
+             last_activity: now,
++            keyboard: None,
+         };
+         drop(display_phone);
+         let (mut connection, mut wire) = tunnel();
+diff --git a/src/data/tools.json b/src/data/tools.json
+index 1f97f94..7078260 100644
+--- a/src/data/tools.json
++++ b/src/data/tools.json
+@@ -1412,12 +1412,12 @@
+           "timeout_seconds": {
+             "type": "number",
+             "minimum": 0,
+-            "maximum": 120
++            "maximum": 1800
+           },
+           "max_tool_calls": {
+             "type": "integer",
+             "minimum": 1,
+-            "maximum": 60
++            "maximum": 2000
+           }
+         },
+         "required": [
+diff --git a/src/device.mjs b/src/device.mjs
+index 2444b9a..5e88955 100644
+--- a/src/device.mjs
++++ b/src/device.mjs
+@@ -31,6 +31,12 @@ const platformTools = new Set(['start_simulator', 'shut_down_simulator', 'start_
+ // the reads it has just measured, up to a cap.
+ const springBoardId = 'com.apple.springboard', springBoardExecutable = /(?:^|\/)SpringBoard(?:\.app\/SpringBoard)?$/;
+ const settleMs = 600, readbackMs = 5000, maxReadbackMs = 12000;
++const trustViewportMs = Number(process.env.POKI_TRUST_VIEWPORT_MS) || 0;
++// (PopkaStudio patch) list_elements {fast:true}: one accessibility read, no screenshot, no refs; only what a selector needs.
++const slim = e => ({ role: e.role ?? e.type, ...(e.label ? { label: e.label } : {}), ...(e.value !== undefined && e.value !== null && e.value !== '' ? { value: e.value } : {}),
++  ...(e.hint ? { hint: e.hint } : {}), ...(e.identifier ? { id: e.identifier } : {}), frame: e.frame, depth: e.depth,
++  ...(e.enabled === false ? { enabled: false } : {}), ...(e.selected ? { selected: true } : {}), ...(e.focused ? { focused: true } : {}),
++  ...(e.trait_names?.length ? { traits: e.trait_names } : {}) });
+ const reportsScreen = new Set(['tap', 'double_tap', 'long_press', 'tap_text', 'swipe', 'drag', 'scroll', 'pinch', 'touch_path', 'draw_strokes', 'type_text', 'fill', 'press_key', 'press_button', 'go_back', 'handle_alert', 'system_gesture']);
+ // These exist to act on a control, so the reply says when nothing was seen to change after one.
+ const touchesControl = new Set(['tap', 'double_tap', 'long_press', 'tap_text', 'go_back', 'handle_alert']);
+@@ -262,6 +268,7 @@ export class Devices {
+       this.frame = { id: randomUUID(), device: target.id, revision: this.coordinator.revision(target.id), width, height, scale, data, original, at: Date.now(), capture_started_at: started, capture_completed_at: new Date().toISOString() };
+       this.structureViewport = undefined;
+       this.size = { device: target.id, width, height };
++      this.sizeAt = performance.now();
+       return this.frame;
+     } finally { await unlink(path).catch(() => {}); }
+   }
+@@ -379,6 +386,9 @@ export class Devices {
+     // A batch may retain only a viewport that was captured or validated
+     // during THIS batch, not one inherited from a previous AX-only action.
+     if (this.inBatch && this.batchViewportVerified && this.size?.device === target.id) return this.size;
++    // (PopkaStudio patch) An operator may trust a measured viewport for a while: the screenshot that sizes every
++    // touch costs ~0.6 s on a phone. A rotation still shows in the next accessibility read (axRootOrientation).
++    if (trustViewportMs && this.size?.device === target.id && performance.now() - (this.sizeAt ?? -Infinity) <= trustViewportMs) return this.size;
+     const result = await this.viewport();
+     if (this.inBatch) this.batchViewportVerified = true;
+     return result;
+@@ -588,7 +598,13 @@ export class Devices {
+           const data = extension === '.png' ? frame.original : await sharp(frame.original).jpeg({quality:95}).toBuffer();
+           await writeFile(path,data,{flag:args.overwrite?'w':'wx',mode:0o600}); return text({path,bytes:data.length});
+         }
+-        case 'list_elements': return text(await this.recognize(args));
++        case 'list_elements': {
++          if (args.fast === true) {
++            const seen = await this.structure(0), size = this.size;
++            return text({ source: 'accessibility', width: size?.width, height: size?.height, foreground: seen.foreground, elements: seen.elements.map(slim) });
++          }
++          return text(await this.recognize(args));
++        }
+         case 'observe_device': {
+           const result = await this.recognize(args), frame = this.frame;
+           let prompt;
+diff --git a/src/interaction.mjs b/src/interaction.mjs
+index bf7fb62..40b7361 100644
+--- a/src/interaction.mjs
++++ b/src/interaction.mjs
+@@ -460,6 +460,8 @@ export async function interaction(ctx, name, args) {
+     }
+     case 'type_text':
+       if (!args.text && !args.clear) throw new Error('Provide text, or clear=true to empty the field. To send existing text, use press_key with key="return" instead of type_text.');
++      // (PopkaStudio patch) keys=true presses the keys on the held keyboard: no paste, the clipboard is left alone.
++      if (args.keys === true) return ctx.input({ op: 'type_keys', text: args.text ?? '', clear: args.clear ?? false });
+       return ctx.input({ op: 'type_text', text: args.text ?? '', clear: args.clear ?? false, submit: args.submit ?? false });
+     case 'fill': {
+       const named = args.ref || Number.isFinite(args.x);
+diff --git a/src/platform.mjs b/src/platform.mjs
+index 9e5f044..a49c094 100644
+--- a/src/platform.mjs
++++ b/src/platform.mjs
+@@ -274,7 +274,7 @@ async function launch(ctx, target, args) {
+       (ctx.launchedPids ??= new Map()).set(`${target.id} ${bundle}`, launched.pid);
+       const resumed = !terminate && known.includes(launched.pid);
+       // A physical launch has no readiness wait, so the screen it shows (a first-run sheet, say) is read back here.
+-      const screen = ctx.inBatch ? {} : { screen: (await ctx.readback()).screen };
++      const screen = (ctx.inBatch || args.verify === false) ? {} : { screen: (await ctx.readback()).screen };
+       return { ...launched, ...(lookup ? { name: lookup.app.name } : {}), ...metadata, foreground_verified: true, foreground_after_ms: foregroundAfterMs, resumed,
+         ...(resumed ? { notice: 'The app was already running and resumed where it was left. Use fresh=true to start it anew, for example to check that something was saved.' } : {}), ...screen };
+     } catch (error) {
+diff --git a/src/run-code.mjs b/src/run-code.mjs
+index 4f18126..11cb9e0 100644
+--- a/src/run-code.mjs
++++ b/src/run-code.mjs
+@@ -40,8 +40,10 @@ function mailbox(worker, abort) {
+ }
+ 
+ export async function runCode(ctx, args) {
+-  const seconds = Number.isFinite(args.timeout_seconds) && args.timeout_seconds > 0 ? Math.min(args.timeout_seconds, 120) : 120;
+-  const maxCalls = Number.isFinite(args.max_tool_calls) && args.max_tool_calls > 0 ? Math.min(Math.floor(args.max_tool_calls), 60) : 60;
++  // (PopkaStudio patch) An operator may raise both caps: a multi-app program reads the screen before most actions.
++  const capSeconds = Number(process.env.POKI_RUN_CODE_MAX_SECONDS) || 120, capCalls = Number(process.env.POKI_RUN_CODE_MAX_CALLS) || 60;
++  const seconds = Number.isFinite(args.timeout_seconds) && args.timeout_seconds > 0 ? Math.min(args.timeout_seconds, capSeconds) : capSeconds;
++  const maxCalls = Number.isFinite(args.max_tool_calls) && args.max_tool_calls > 0 ? Math.min(Math.floor(args.max_tool_calls), capCalls) : capCalls;
+   const code = normalizeCode(args.code);
+   // Inside deadline(), ctx.dispatch sees a signal that aborts when the script's time runs out, so an
+   // in-flight device call is cancelled and its lease released, not left running past the timeout.
+@@ -98,6 +100,14 @@ async function drive(ctx, code, input, maxCalls) {
+       const text = result.content?.find(block => block.type === 'text')?.text;
+       let receipt; try { receipt = JSON.parse(text); } catch { receipt = text; }
+       const meta = result._meta?.stop_reason;
++      // (PopkaStudio patch) POKI_RUN_CODE_SOFT_UNKNOWN: an unsent or unknown delivery is thrown inside the script, which
++      // reads the screen and decides (our prelude does), instead of ending the run.
++      const softUnknown = process.env.POKI_RUN_CODE_SOFT_UNKNOWN === '1' && (!stopsRun(meta) || meta === 'unknown' || meta === 'not_sent');
++      if (softUnknown && (receipt?.sent === false || receipt?.outcome === 'unknown')) {
++        calls.push({ call: calls.length + 1, tool: name, elapsed_ms, isError: true, ...(typeof text === 'string' ? { receipt: cap(text) } : {}) });
++        reply(message.id, { error: `delivery ${receipt?.sent === false ? 'not_sent' : 'unknown'}: ${cap(text) ?? ''}` });
++        continue;
++      }
+       const hard = stopsRun(meta) || receipt?.sent === false || receipt?.outcome === 'unknown';
+       calls.push({ call: calls.length + 1, tool: name, elapsed_ms, isError: Boolean(result.isError), ...(typeof text === 'string' ? { receipt: cap(text) } : {}) });
+       if (hard) {

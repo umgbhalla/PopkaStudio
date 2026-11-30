@@ -1,0 +1,887 @@
+// skills.js - the prelude phone.py puts in front of every program (it runs inside Poki's run_code sandbox:
+// plain JavaScript, no timers, no require; the only door to the phone is `tools`).
+//
+// Three layers, each built on the one before:
+//   1. blocks    - the screen as blocks (role, label, value, region), read from the accessibility tree; a selector
+//                  picks a block and the host works out where it is. A program never holds an x or a y.
+//   2. verbs     - tap / fill / type / key / waitFor / scrollTo ... : every verb waits for its target (like a
+//                  browser test's auto-wait), acts with Poki's unverified fast path, and leaves a one-line receipt.
+//   3. skills    - app-level verbs (safari.open, notes.create, photos.search, voiceMemos.record ...) written
+//                  from what iOS 27.2 really shows (probed 2026-11-30 on the iPhone 16 Pro).
+//
+// (2026-11-30, user: "block control / block selection instead of predicting XY ... converge all of that".)
+
+const __log = [];
+const __t0 = Date.now();
+const note = s => { __log.push(`${((Date.now() - __t0) / 1000).toFixed(1)}s ${s}`); };
+const S = { snap: null, dirty: true, lastInput: 0, W: 402, H: 874, reads: 0, inputs: 0, opened: new Set(), want: null, lastTapTop: false, hijacked: false, guarding: false };
+// Apps a stray tap must never act in. (2026-11-30: a WhatsApp banner slid under a tap on Voice Memos' Cancel and the
+// tap opened a group chat. Nothing was typed, but the next verb would have typed into it.)
+const SENSITIVE = /whatsapp|messages|mail|telegram|signal|slack|instagram|messenger|phone|facetime|wallet|pay|bank|discord|teams|outlook|linkedin|snapchat|twitter|threads|contacts/i;
+const clean = v => str(v).replace(/[\u200e\u200f\u202a-\u202e]/g, '').trim();
+
+// ------------------------------------------------------------------ 1. blocks -------------------------------------------
+
+const FIELD_ROLES = ['TextField', 'SearchField', 'TextView', 'SecureTextField', 'TextArea', 'ComboBox'];
+const ROLE_ALIAS = {
+  button: ['Button', 'MenuItem', 'Link', 'PopUpButton', 'MenuButton', 'TabBarButton', 'BackButton', 'Tab', 'Key'], field: FIELD_ROLES, textfield: FIELD_ROLES,
+  search: ['SearchField'], text: ['StaticText', 'Heading', 'TextView'], statictext: ['StaticText'], link: ['Link'], image: ['Image'],
+  cell: ['Cell', 'Button'], switch: ['Switch', 'Toggle'], toggle: ['Switch', 'Toggle'], heading: ['Heading'], key: ['Key'],
+  tab: ['Tab', 'TabBarButton', 'RadioButton'], menuitem: ['MenuItem', 'Button'], slider: ['Slider'], icon: ['Icon', 'Button'],
+};
+const INTERACTIVE = new Set(['Button', 'Link', 'Cell', 'MenuItem', 'Switch', 'Toggle', 'Icon', 'Tab', 'TabBarButton', 'Key', 'PopUpButton', 'MenuButton', 'BackButton', 'RadioButton', ...FIELD_ROLES]);
+const str = v => (v === undefined || v === null) ? '' : String(v);
+const lc = v => str(v).toLowerCase().replace(/\s+/g, ' ').trim();
+
+function regionOf(e) {
+  const { W, H } = S, cx = e.cx, cy = e.cy;
+  const v = cy < H / 3 ? 'top' : cy > 2 * H / 3 ? 'bottom' : 'middle';
+  const h = cx < W / 3 ? 'left' : cx > 2 * W / 3 ? 'right' : 'center';
+  return v === 'middle' && h === 'center' ? 'center' : h === 'center' ? v : v === 'middle' ? h : `${v}-${h}`;
+}
+// Named regions a selector may ask for. Corners use halves across (a nav bar's right button sits past the middle).
+function inRegion(e, name) {
+  const { W, H } = S, cx = e.cx, cy = e.cy;
+  switch (lc(name).replace(/[ _]/g, '-')) {
+    case 'top': return cy < H / 3;
+    case 'bottom': return cy > 2 * H / 3;
+    case 'middle': return cy >= H / 3 && cy <= 2 * H / 3;
+    case 'left': return cx < W / 3;
+    case 'right': return cx > 2 * W / 3;
+    case 'center': return cx >= W / 3 && cx <= 2 * W / 3 && cy >= H / 3 && cy <= 2 * H / 3;
+    case 'top-left': return cy < H / 3 && cx < W / 2;
+    case 'top-right': return cy < H / 3 && cx >= W / 2;
+    case 'bottom-left': return cy > 2 * H / 3 && cx < W / 2;
+    case 'bottom-right': return cy > 2 * H / 3 && cx >= W / 2;
+    case 'navbar': case 'nav-bar': case 'nav': return cy < 112;
+    case 'tabbar': case 'tab-bar': case 'toolbar': return cy > H - 100;
+    case 'keyboard': return !!S.snap.keyboard && cy >= S.snap.keyboard.y;
+    case 'sheet': return !!S.snap.sheet && cy >= S.snap.sheet.y;
+    case 'content': return cy >= 112 && cy <= H - 100;
+    default: throw new Error(`unknown region "${name}": use top, bottom, middle, left, right, center, top-left, top-right, bottom-left, bottom-right, navbar, tabbar, keyboard, sheet, content`);
+  }
+}
+
+// One accessibility read (Poki's fast path: no screenshot, ~1 s). After an input the read waits out the settle.
+async function read(force) {
+  if (!force && !S.dirty && S.snap && Date.now() - S.snap.at < 2500) return S.snap;
+  const since = Date.now() - S.lastInput;
+  if (since < 350) await tools.wait({ seconds: (350 - since) / 1000 });
+  let d = null, lastErr;
+  for (let i = 0; i < 3 && !d; i++) {
+    try { d = await tools.list_elements({ fast: true }); } catch (e) { lastErr = e; await tools.wait({ seconds: 0.4 }); }
+  }
+  if (!d) throw new Error(`could not read the screen: ${lastErr && lastErr.message}`);
+  S.reads++;
+  if (d.width) { S.W = d.width; S.H = d.height; }
+  const els = [];
+  for (const r of d.elements || []) {
+    const f = r.frame || {};
+    if (r.role === 'Application' || r.role === 'Window') continue;
+    if (!(f.width > 0 && f.height > 0)) continue;
+    const e = { role: r.role, label: str(r.label), value: str(r.value), hint: str(r.hint), id: str(r.id), depth: r.depth || 0,
+      x: f.x, y: f.y, w: f.width, h: f.height, cx: f.x + f.width / 2, cy: f.y + f.height / 2,
+      enabled: r.enabled !== false, selected: !!r.selected, focused: !!r.focused, traits: r.traits || [] };
+    if (e.cx < 0 || e.cy < 0 || e.cx > S.W || e.cy > S.H) continue;
+    els.push(e);
+  }
+  const keys = els.filter(e => e.role === 'Key' || e.role === 'Keyboard');
+  const snap = { at: Date.now(), app: clean(d.foreground && d.foreground.name), bundle: str(d.foreground && d.foreground.bundle_id), els,
+    // A typing keyboard (it has a space bar); a keypad made of Key blocks (Calculator, a dialer) is content.
+    keyboard: keys.length > 8 && keys.some(k => /^(space|return|shift)$/i.test(k.label)) ? { y: Math.min(...keys.map(k => k.y)) } : null, sheet: null };
+  // A sheet: a "Close"/"Done"/grabber row well below the status bar, with nothing but its own content under it.
+  const grab = els.find(e => /^(sheet grabber|grabber)$/i.test(e.label) || e.role === 'Sheet' || e.role === 'Popover');
+  if (grab) snap.sheet = { y: grab.y };
+  for (const e of els) e.region = regionOf(e);
+  snap.sig = els.map(e => `${e.role}|${e.label}|${e.value}|${Math.round(e.x)},${Math.round(e.y)}|${e.selected ? 1 : 0}`).join('\n');
+  const prev = S.snap;
+  S.snap = snap; S.dirty = false;
+  if (!prev && !S.opened.size && snap.app) S.opened.add(lc(snap.app));  // (the app the planner was shown)
+  // The notification guard: the app in front changed to one this program never opened, right after a tap near the
+  // top edge (where banners land) or into a messaging/payment app. Leave it at once and go back to where we were.
+  if (!S.guarding && prev && snap.app && prev.app && snap.app !== prev.app && !S.opened.has(lc(snap.app)) && (SENSITIVE.test(snap.app) || S.lastTapTop)) {
+    S.guarding = true;
+    try {
+      note(`! "${snap.app}" came to the front uninvited (a notification under the tap): leaving it, back to ${S.want ? S.want.name : 'home'}`);
+      await tools.press_button({ button: 'home', verify: false }); touched();
+      await tools.wait({ seconds: 0.7 });
+      if (S.want) { await tools.launch_app(S.want.args); touched(); await tools.wait({ seconds: 0.8 }); }
+      S.hijacked = true;
+      S.snap = prev;
+      return await read(true);
+    } finally { S.guarding = false; }
+  }
+  S.lastTapTop = false;
+  return snap;
+}
+
+const textOf = e => e.label || e.value;
+function describe(e) {
+  return `${e.role} "${textOf(e).slice(0, 70)}"` + (e.label && e.value && e.value !== e.label ? ` val="${e.value.slice(0, 50)}"` : '')
+    + ` (${e.region})` + (e.selected ? ' selected' : '') + (e.focused ? ' focused' : '') + (e.enabled ? '' : ' disabled');
+}
+function selText(sel) {
+  if (typeof sel === 'string') return JSON.stringify(sel);
+  if (sel instanceof RegExp) return String(sel);
+  return '{' + Object.entries(sel).map(([k, v]) => `${k}: ${v instanceof RegExp ? String(v) : Array.isArray(v) ? JSON.stringify(v) : (v && typeof v === 'object') ? selText(v) : JSON.stringify(v)}`).join(', ') + '}';
+}
+// A text test with tiers: 0 exact, 1 exact ignoring case, 2 starts with, 3 contains. -1 no match.
+function tier(hay, want) {
+  if (want instanceof RegExp) return want.test(hay) ? 0 : -1;
+  const h = str(hay), w = str(want);
+  if (!h) return -1;
+  if (h === w) return 0;
+  const a = lc(h), b = lc(w);
+  if (a === b) return 1;
+  if (a.startsWith(b)) return 2;
+  if (a.includes(b)) return 3;
+  return -1;
+}
+function roleMatches(e, role) {
+  const want = Array.isArray(role) ? role : [role];
+  return want.some(r => {
+    const alias = ROLE_ALIAS[lc(r)];
+    return alias ? alias.includes(e.role) : lc(e.role) === lc(r);
+  });
+}
+const dist = (a, b) => Math.hypot(a.cx - b.cx, a.cy - b.cy);
+
+// Selector -> ranked blocks on a snapshot (no waiting). A string or RegExp matches the label, then the value.
+//   {role, label, value, text, hint, id, region, near, below, above, rightOf, leftOf, sameRow, nth, enabled, selected, focused}
+function query(snap, sel) {
+  if (sel && sel.__el) return [sel];
+  if (typeof sel === 'string' || sel instanceof RegExp) sel = { text: sel };
+  if (!sel || typeof sel !== 'object') throw new Error('a selector is a string, a RegExp or {role, label, value, text, region, near, ...}');
+  const known = ['role', 'label', 'value', 'text', 'hint', 'id', 'region', 'near', 'below', 'above', 'rightOf', 'leftOf', 'sameRow', 'nth', 'enabled', 'selected', 'focused', 'menu', 'last', 'exact'];
+  const bad = Object.keys(sel).filter(k => !known.includes(k));
+  if (bad.length) throw new Error(`unknown selector key ${bad.join(', ')}: a selector takes ${known.join(', ')}`);
+  if (sel.menu !== undefined) sel = { ...sel, text: sel.menu, role: sel.role || ['MenuItem', 'Button', 'Cell', 'StaticText'] };
+  let out = [];
+  for (const e of snap.els) {
+    let t = 0;
+    if (sel.role !== undefined && !roleMatches(e, sel.role)) continue;
+    if (sel.label !== undefined) { const k = tier(e.label, sel.label); if (k < 0) continue; t = Math.max(t, k); }
+    if (sel.value !== undefined) { const k = tier(e.value, sel.value); if (k < 0) continue; t = Math.max(t, k); }
+    if (sel.hint !== undefined) { const k = tier(e.hint, sel.hint); if (k < 0) continue; }
+    if (sel.id !== undefined) { const k = tier(e.id, sel.id); if (k < 0) continue; }
+    if (sel.text !== undefined) {
+      const a = tier(e.label, sel.text), b = tier(e.value, sel.text);
+      const k = a < 0 ? (b < 0 ? -1 : b + 0.5) : (b < 0 ? a : Math.min(a, b + 0.5));
+      if (k < 0) continue; t = Math.max(t, k);
+    }
+    if (sel.exact && t > 1) continue;
+    if (sel.region !== undefined && !inRegion(e, sel.region)) continue;
+    if (sel.enabled !== undefined && e.enabled !== sel.enabled) continue;
+    if (sel.selected !== undefined && e.selected !== sel.selected) continue;
+    if (sel.focused !== undefined && e.focused !== sel.focused) continue;
+    out.push({ e, t });
+  }
+  const anchorOf = s => {
+    const a = query(snap, s);
+    if (!a.length) return null;
+    return a[0];
+  };
+  for (const [k, test] of [
+    ['below', (e, a) => e.cy > a.cy + 2], ['above', (e, a) => e.cy < a.cy - 2],
+    ['rightOf', (e, a) => e.cx > a.cx + 2 && e.y < a.y + a.h && e.y + e.h > a.y], ['leftOf', (e, a) => e.cx < a.cx - 2 && e.y < a.y + a.h && e.y + e.h > a.y],
+    ['sameRow', (e, a) => e !== a && e.y < a.y + a.h && e.y + e.h > a.y], ['near', (e, a) => e !== a]]) {
+    if (sel[k] === undefined) continue;
+    const a = anchorOf(sel[k]);
+    if (!a) return [];
+    out = out.filter(o => test(o.e, a));
+    out.forEach(o => { o.d = dist(o.e, a); });
+    out.sort((p, q) => p.d - q.d);
+    // near/below/...: the closest block wins outright (that is what the word means).
+    if (out.length && sel.nth === undefined) out = [out[0]];
+  }
+  // The best text tier only: an exact "Notes" beats "Notes folder".
+  if (out.length) { const best = Math.min(...out.map(o => o.t)); out = out.filter(o => o.t === best); }
+  let list = out.map(o => o.e);
+  if (sel.last) list = list.slice(-1);
+  if (sel.nth !== undefined) list = sel.nth < 0 ? list.slice(sel.nth).slice(0, 1) : list.slice(sel.nth, sel.nth + 1);
+  return list;
+}
+// One block, or a clear error. Among several matches an interactive, enabled one wins when it is the only such.
+function pick(snap, sel, list) {
+  if (list.length === 1) return list[0];
+  if (!list.length) return null;
+  const en = list.filter(e => e.enabled);
+  if (en.length === 1) return en[0];
+  const act = (en.length ? en : list).filter(e => INTERACTIVE.has(e.role));
+  if (act.length === 1) return act[0];
+  // The same control read twice (a button and the text inside it): same place, so either will do.
+  const pool = act.length ? act : (en.length ? en : list);
+  const inside = (a, b) => a.cx >= b.x && a.cx <= b.x + b.w && a.cy >= b.y && a.cy <= b.y + b.h;
+  if (pool.every(e => inside(e, pool[0]) || inside(pool[0], e))) return pool.slice().sort((a, b) => a.w * a.h - b.w * b.h)[0];
+  const rows = pool.slice(0, 8).map((e, i) => `  nth:${list.indexOf(e)} ${describe(e)}`).join('\n');
+  throw new Error(`ambiguous selector ${selText(sel)}: ${pool.length} blocks match. Add role, region, near or nth:\n${rows}`);
+}
+function rowsOf(snap, max) {
+  const seen = {};
+  const lines = [];
+  for (const e of snap.els) {
+    if (!textOf(e)) continue;
+    if (e.role === 'Key' && snap.keyboard) continue;
+    const k = e.role + '|' + textOf(e);
+    seen[k] = (seen[k] || 0) + 1;
+    lines.push(describe(e) + (seen[k] > 1 ? ` #${seen[k] - 1}` : ''));
+  }
+  const cut = max || 140;
+  return [`app: ${snap.app || '(home or lock screen)'}${snap.keyboard ? '  [soft keyboard up]' : ''}`, ...lines.slice(0, cut), ...(lines.length > cut ? [`... ${lines.length - cut} more rows`] : [])].join('\n');
+}
+function miss(snap, sel, what) {
+  // The words of the selector, to point at what IS there.
+  const words = lc(typeof sel === 'string' ? sel : sel instanceof RegExp ? sel.source : [sel.label, sel.text, sel.value, sel.menu].filter(x => typeof x === 'string').join(' ')).split(/[^a-z0-9]+/).filter(w => w.length > 2);
+  const close = snap.els.filter(e => words.some(w => lc(textOf(e)).includes(w))).slice(0, 8).map(e => '  ' + describe(e));
+  return new Error(`${what || 'no block matches'} ${selText(sel)} in ${snap.app || 'home'}.` + (close.length ? `\nClosest:\n${close.join('\n')}` : '') + `\nScreen now:\n${rowsOf(snap, 60)}`);
+}
+
+// ------------------------------------------------------------------ 2. verbs --------------------------------------------
+
+async function sleep(seconds) { await tools.wait({ seconds: Math.max(0.05, Math.min(30, seconds)) }); }
+// Wait for a block (default 6 s): every verb goes through here, so a program needs no sleeps between steps.
+async function waitFor(sel, opts) {
+  const o = typeof opts === 'number' ? { timeout: opts } : (opts || {});
+  const timeout = (o.timeout === undefined ? 6 : o.timeout) * 1000, start = Date.now();
+  let snap, first = true;
+  for (;;) {
+    snap = await read(!first);
+    first = false;
+    const list = query(snap, sel);
+    if (o.gone) { if (!list.length) return true; }
+    else if (list.length) { const e = o.strict ? pick(snap, sel, list) : list[0]; e.__el = true; return e; }
+    if (Date.now() - start >= timeout) break;
+    await sleep(0.25);
+  }
+  if (o.optional) return null;
+  throw miss(snap, sel, o.gone ? `still on screen after ${timeout / 1000}s:` : `waited ${timeout / 1000}s, no block matches`);
+}
+async function exists(sel, timeout) { return !!(await waitFor(sel, { timeout: timeout || 0, optional: true, any: true })); }
+async function find(sel) { const snap = await read(); return query(snap, sel); }
+async function waitGone(sel, timeout) { return waitFor(sel, { gone: true, timeout: timeout === undefined ? 8 : timeout }); }
+// First of several selectors to show up: returns its index (for branches: a sheet OR an alert OR the page).
+async function waitAny(sels, timeout) {
+  const start = Date.now(), limit = (timeout === undefined ? 8 : timeout) * 1000;
+  let snap, first = true;
+  for (;;) {
+    snap = await read(!first); first = false;
+    for (let i = 0; i < sels.length; i++) if (query(snap, sels[i]).length) return i;
+    if (Date.now() - start >= limit) return -1;
+    await sleep(0.25);
+  }
+}
+function touched(keysOnly) { S.dirty = true; S.lastInput = Date.now(); S.inputs++; if (!keysOnly) S.unguarded = true; }
+async function tapAt(e, why) {
+  const x = Math.max(1, Math.min(S.W - 2, e.cx)), y = Math.max(1, Math.min(S.H - 2, e.cy));
+  await tools.tap({ x, y, verify: false });
+  touched();
+  S.lastTapTop = y < 120;
+  note(`tap ${why || describe(e)}`);
+}
+// tap(selector, {expect, gone, timeout, optional}): waits for the block, taps its centre. With expect (a selector that
+// must appear) or gone (one that must leave) the tap is checked and sent once more if nothing happened.
+async function tap(sel, opts) {
+  const o = opts || {};
+  let e = await waitFor(sel, { timeout: o.timeout === undefined ? 3 : o.timeout, optional: true, strict: true });
+  // Not on screen: a list may hold it further down (the tree only lists what is visible), so look there once.
+  if (!e && !o.optional && o.scroll !== false) { e = await scrollTo(sel, { max: 8, optional: true }); if (e) note(`(scrolled down to find ${selText(sel)})`); }
+  if (!e && !o.optional) throw miss(S.snap, sel, 'no block matches (also scrolled down to look):');
+  if (!e) { note(`skip tap ${selText(sel)} (not there)`); return false; }
+  if (!e.enabled && !o.force) throw new Error(`${describe(e)} is disabled: it cannot be tapped yet`);
+  await tapAt(e);
+  // Look once (the next verb reuses this read): if a notification stole the tap, the guard has put us back; tap again.
+  S.hijacked = false;
+  await read(true);
+  if (S.hijacked) { S.hijacked = false; const again = await waitFor(sel, { timeout: 4, optional: true }); if (again) { await tapAt(again, 'again ' + describe(again)); await read(true); } }
+  if (o.expect !== undefined || o.gone !== undefined) {
+    const ok = async t => o.expect !== undefined ? !!(await waitFor(o.expect, { timeout: t, optional: true, any: true })) : await waitFor(o.gone, { gone: true, timeout: t, optional: true });
+    if (!(await ok(o.wait || 4))) {
+      const again = query(await read(true), sel);
+      if (again.length) { await tapAt(pick(S.snap, sel, again), 'again ' + describe(e)); }
+      if (!(await ok(o.wait || 5))) throw miss(S.snap, o.expect !== undefined ? o.expect : o.gone, `tapped ${describe(e)} but ${o.expect !== undefined ? 'this never appeared:' : 'this never left:'}`);
+    }
+  }
+  return true;
+}
+async function longPress(sel, seconds) {
+  const e = await waitFor(sel, { strict: true });
+  await tools.long_press({ x: e.cx, y: e.cy, duration: seconds || 0.8, verify: false });
+  touched(); note(`longPress ${describe(e)}`);
+}
+async function doubleTap(sel) {
+  const e = await waitFor(sel, { strict: true });
+  await tools.double_tap({ x: e.cx, y: e.cy, verify: false });
+  touched(); note(`doubleTap ${describe(e)}`);
+}
+// key('cmd+n'), key('return'), key('escape'), key('cmd+shift+3'), key('down', 3): the held hardware keyboard.
+const MOD = { cmd: 'command', command: 'command', ctrl: 'control', control: 'control', opt: 'option', option: 'option', alt: 'option', shift: 'shift' };
+const KEYNAME = { enter: 'return', esc: 'escape', backspace: 'delete', del: 'delete', ' ': 'space', pagedown: 'page_down', pageup: 'page_up' };
+// Keys go to whatever is in front: never press one into an app this program did not open (Return in a chat sends).
+async function frontGuard(what) {
+  // Only a touch or a launch can change the app in front, so keys after keys need no new read.
+  if (!S.unguarded && S.snap) return;
+  const snap = await read();
+  S.unguarded = false;
+  if (S.opened.size && snap.app && !S.opened.has(lc(snap.app))) throw new Error(`refusing to ${what}: "${snap.app}" is in front and this program did not open it (use app.open first).\nScreen now:\n${rowsOf(snap, 30)}`);
+}
+async function key(combo, count) {
+  const parts = lc(combo).split('+').map(s => s.trim()).filter(Boolean);
+  const k = parts.pop(), mods = parts.map(m => { if (!MOD[m]) throw new Error(`unknown modifier "${m}" in key("${combo}")`); return MOD[m]; });
+  await frontGuard(`press ${combo}`);
+  await tools.press_key({ key: KEYNAME[k] || k, ...(mods.length ? { modifiers: mods } : {}), ...(count > 1 ? { count } : {}), verify: false });
+  touched(!/^(cmd|command)\+(h|tab|space)$/.test(lc(combo))); note(`key ${combo}${count > 1 ? ' x' + count : ''}`);
+}
+const TYPABLE = /^[\x20-\x7e\n]*$/;
+// type(text, {enter, clear, paste}): into the focused field. Plain ASCII is pressed on the keyboard (fast, and the
+// clipboard is left alone, so a copied photo survives); anything else is pasted by Poki, which restores the clipboard.
+async function type(text, opts) {
+  const o = opts || {};
+  text = str(text);
+  const viaKeys = o.paste ? false : (o.keys ? TYPABLE.test(text) && !/\n/.test(text) : (TYPABLE.test(text) && text.length <= 160 && !/\n/.test(text)));
+  await frontGuard('type');
+  if (viaKeys) await tools.type_text({ text, keys: true, clear: !!o.clear, verify: false });
+  else await tools.type_text({ text, clear: !!o.clear, verify: false });
+  touched(true); note(`type ${JSON.stringify(text.length > 60 ? text.slice(0, 57) + '...' : text)}${viaKeys ? '' : ' (pasted)'}`);
+  if (o.enter) await key('return');
+}
+// fill(selector, text, {enter}): tap the field, replace what it holds, optionally press Return.
+async function fill(sel, text, opts) {
+  const o = opts || {};
+  const e = await waitFor(sel, { timeout: o.timeout, strict: true });
+  if (!e.focused) await tapAt(e);
+  await sleep(0.3);
+  await type(text, { clear: true, enter: o.enter, paste: o.paste });
+}
+async function swipe(from, to, ms) {
+  const P = { top: [0.5, 0.2], bottom: [0.5, 0.8], left: [0.15, 0.5], right: [0.85, 0.5], center: [0.5, 0.5] };
+  const pt = p => { const q = Array.isArray(p) ? p : P[p]; if (!q) throw new Error(`swipe takes 'top'|'bottom'|'left'|'right'|'center' or [fx, fy] fractions`); return [q[0] * S.W, q[1] * S.H]; };
+  const a = pt(from), b = pt(to);
+  await tools.swipe({ from_x: a[0], from_y: a[1], to_x: b[0], to_y: b[1], duration_ms: ms || 300, verify: false });
+  touched(); note(`swipe ${from} -> ${to}`);
+}
+// scroll('down'): shows what is further down. scrollTo(selector): scrolls until the block is on screen.
+async function scroll(direction, times) {
+  for (let i = 0; i < (times || 1); i++) { await tools.scroll({ direction: direction || 'down', verify: false }); touched(); await sleep(0.5); }
+  note(`scroll ${direction || 'down'}${times > 1 ? ' x' + times : ''}`);
+}
+async function scrollTo(sel, opts) {
+  const o = opts || {};
+  let before = '';
+  for (let i = 0; i <= (o.max || 12); i++) {
+    const snap = await read(true);
+    const list = query(snap, sel);
+    // On screen and clear of the bars, so a tap lands on it.
+    const ok = list.filter(e => e.cy > 100 && e.cy < S.H - 90);
+    if (ok.length) { const e = o.strict === false ? ok[0] : pick(snap, sel, ok); e.__el = true; return e; }
+    if (snap.sig === before && i > 0) break;
+    before = snap.sig;
+    await tools.scroll({ direction: o.direction || 'down', verify: false }); touched(); await sleep(0.6);
+  }
+  if (o.optional) return null;
+  throw miss(S.snap, sel, 'scrolled to the end, no block matches');
+}
+// settle(): wait until the screen stops changing (two equal reads) - for page loads and animations with no text to wait on.
+async function settle(timeout, min) {
+  const start = Date.now(), limit = (timeout === undefined ? 10 : timeout) * 1000;
+  let prev = null;
+  for (;;) {
+    const snap = await read(true);
+    if (prev !== null && snap.sig === prev && snap.els.length >= (min === undefined ? 1 : min)) return snap;
+    prev = snap.sig;
+    if (Date.now() - start >= limit) return snap;
+    await sleep(0.35);
+  }
+}
+// Everything readable on screen, top to bottom (labels and values), or the rows the planner sees.
+async function screenText(force) {
+  const snap = await read(force);
+  return snap.els.filter(e => !(e.role === 'Key' && snap.keyboard)).map(e => e.label && e.value && e.value !== e.label ? `${e.label}: ${e.value}` : textOf(e)).filter(Boolean).join('\n');
+}
+async function rows(max) { return rowsOf(await read(true), max); }
+async function has(text, timeout) { return exists(text, timeout); }
+async function frontApp() { return (await read()).app; }
+// ocrText(): the screen's text read from its pixels (PDFs, images, canvases, games: where the tree has no text).
+async function ocrText() {
+  const since = Date.now() - S.lastInput;
+  if (since < 500) await tools.wait({ seconds: (500 - since) / 1000 });
+  const d = await tools.list_elements({ source: 'ocr' });
+  const lines = (d.elements || []).filter(e => e.label && e.frame).sort((a, b) => (a.frame.y - b.frame.y) || (a.frame.x - b.frame.x)).map(e => str(e.label).trim()).filter(Boolean);
+  note(`ocr: ${lines.length} lines`);
+  return lines.join('\n');
+}
+// The first match's text for a regex over the whole screen: readText(/iOS Version\s+(\S+)/) -> the capture.
+async function readMatch(re, timeout) {
+  const start = Date.now();
+  for (;;) {
+    const t = await screenText(true), m = t.match(re);
+    if (m) return m[1] !== undefined ? m[1] : m[0];
+    if (Date.now() - start > (timeout === undefined ? 5 : timeout) * 1000) return null;
+    await sleep(0.3);
+  }
+}
+
+// ------------------------------------------------------------------ 3. skills -------------------------------------------
+
+const APPS = {
+  notes: 'com.apple.mobilenotes', settings: 'com.apple.Preferences', safari: 'com.apple.mobilesafari', photos: 'com.apple.mobileslideshow',
+  reminders: 'com.apple.reminders', 'voice memos': 'com.apple.VoiceMemos', voicememos: 'com.apple.VoiceMemos', calendar: 'com.apple.mobilecal',
+  messages: 'com.apple.MobileSMS', mail: 'com.apple.mobilemail', maps: 'com.apple.Maps', music: 'com.apple.Music', clock: 'com.apple.mobiletimer',
+  files: 'com.apple.DocumentsApp', camera: 'com.apple.camera', weather: 'com.apple.weather', calculator: 'com.apple.calculator', contacts: 'com.apple.MobileAddressBook',
+  'app store': 'com.apple.AppStore', health: 'com.apple.Health', shortcuts: 'com.apple.shortcuts', translate: 'com.apple.Translate', stocks: 'com.apple.stocks',
+  books: 'com.apple.iBooks', podcasts: 'com.apple.podcasts', wallet: 'com.apple.Passbook', phone: 'com.apple.mobilephone', facetime: 'com.apple.facetime',
+};
+const app = {
+  // app.open('Notes') or a bundle id; fresh:true restarts it at its first screen.
+  async open(name, opts) {
+    const o = opts || {};
+    const id = APPS[lc(name)] || (/^[\w-]+(\.[\w-]+)+$/.test(name) ? name : null);
+    let r = null;
+    // Poki sometimes cannot confirm the app came to the front (an overlay, a slow launch): look, and ask once more.
+    for (let i = 0; i < 2; i++) {
+      try { r = await tools.launch_app({ ...(id ? { bundle_id: id } : { name }), fresh: !!o.fresh && i === 0, verify: false }); break; }
+      catch (e) { touched(); await tools.wait({ seconds: 1 }); if (i === 1) note(`open ${name}: Poki could not confirm the launch (${str(e.message).slice(0, 80)})`); }
+    }
+    touched(); note(`open ${name}${o.fresh ? ' (fresh)' : ''}`);
+    await sleep(o.fresh ? 1.0 : 0.4);
+    // The app asked for must be the app in front, by name, before anything is typed or tapped.
+    const expect = APPS[lc(name)] ? lc(name).replace('voicememos', 'voice memos') : null;
+    S.guarding = true;
+    try {
+      let snap = null;
+      for (let i = 0; i < 6; i++) {
+        snap = await read(true);
+        if (!expect || lc(snap.app) === expect) break;
+        if (i === 2) { try { await tools.launch_app(id ? { bundle_id: id } : { name }); } catch (e) {} touched(); }
+        await tools.wait({ seconds: 0.7 });
+      }
+      if (expect && lc(snap.app) !== expect) throw new Error(`asked for ${name} but "${snap.app || 'the home or lock screen'}" is in front. Nothing was typed.\nScreen now:\n${rowsOf(snap, 30)}`);
+      S.opened.add(lc(snap.app)); S.want = { name: snap.app, args: id ? { bundle_id: id } : { name } };
+    } finally { S.guarding = false; }
+    return r;
+  },
+  async close(name) { const id = APPS[lc(name)] || name; await tools.terminate_app({ bundle_id: id }); touched(); note(`close ${name}`); },
+  async front() { return frontApp(); },
+};
+const device = {
+  async home() {
+    await tools.press_button({ button: 'home', verify: false }); touched(); note('home'); await sleep(0.6);
+    S.guarding = true; try { const snap = await read(true); S.opened.add(lc(snap.app)); S.want = null; } finally { S.guarding = false; }
+  },
+  async back() { await tools.go_back({ verify: false }); touched(); note('back'); },
+  async hideKeyboard() { try { await tools.hide_keyboard({}); } catch (e) {} touched(); },
+  // A real screenshot into Photos (the hardware keyboard's Cmd-Shift-3).
+  async screenshot() { await key('cmd+shift+3'); await sleep(1.5); note('screenshot -> Photos'); },
+  async appSwitcher() { await tools.system_gesture({ gesture: 'app_switcher' }); touched(); },
+  async openUrl(url) { await tools.open_url({ url }); touched(); note(`open url ${url}`); await sleep(1); },
+};
+const clipboard = {
+  async get() { const c = await tools.get_clipboard({}); return c; },
+  async text() { const c = await tools.get_clipboard({}); return str(c && c.text); },
+  async set(text) {
+    if (!str(text).trim()) throw new Error('clipboard.set got empty text: nothing to copy');
+    await tools.set_clipboard({ text: str(text) }); note(`clipboard <- ${JSON.stringify(str(text).slice(0, 60))}`);
+  },
+  async paste() { await key('cmd+v'); await sleep(0.6); await alerts.allowPaste(); },
+  async copy() { await key('cmd+c'); await sleep(0.4); },
+};
+const alerts = {
+  // Any system alert or permission prompt in the way: press the named button, or the usual allowing one.
+  async handle(button) {
+    const snap = await read(true);
+    const want = button ? [button] : ['Allow Paste', 'Allow', 'Allow While Using App', 'Allow Once', 'OK', 'Continue', 'Not Now', 'Close', 'Done', 'Got It'];
+    for (const w of want) {
+      const l = query(snap, { role: 'button', label: w, exact: true });
+      if (l.length) { await tapAt(l[0], `alert button "${w}"`); await sleep(0.5); return w; }
+    }
+    return null;
+  },
+  async allowPaste() { const s = await read(true); const l = query(s, { label: 'Allow Paste', exact: true }); if (l.length) { await tapAt(l[0], 'Allow Paste'); await sleep(0.4); } },
+};
+
+// Lines of text into the focused field: Return between lines (a pasted newline can be eaten by a title field).
+async function typeLines(text, opts) {
+  const lines = str(text).split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i]) await type(lines[i], opts);
+    if (i < lines.length - 1) await key('return');
+  }
+}
+const notes = {
+  // notes.create('Title', 'body text', {paste: true}): a NEW note whose first line is the title; body lines follow;
+  // paste:true then pastes the clipboard (text or a copied photo) under them. Ends back in the note, saved.
+  async create(title, body, opts) {
+    const o = opts || {};
+    await app.open('Notes');
+    await notes._newNote();
+    await typeLines(title, { keys: true });
+    if (o.paste) { await key('return'); await key('cmd+v'); await sleep(1.2); await alerts.allowPaste(); }
+    if (body) { await key('return'); await typeLines(body); }
+    await sleep(0.4);
+    const first = str(title).split('\n')[0];
+    const f = await waitFor({ role: 'field', value: first }, { timeout: 5, optional: true });
+    if (!f) throw miss(S.snap, { role: 'field', value: first }, 'the new note does not hold its title:');
+    await tap({ label: 'Done', region: 'top' }, { optional: true, timeout: 0 });
+    note(`note "${first}" created${o.paste ? ' (clipboard pasted in)' : ''}`);
+    return { title: first, text: f.value };
+  },
+  async _newNote() {
+    // From the list, from inside a note, or from an empty note (its New note button is disabled: it IS the new note).
+    for (let i = 0; i < 3; i++) {
+      const snap = await read(true);
+      const btn = query(snap, { role: 'button', label: 'New note', exact: true })[0];
+      const field = query(snap, { role: 'field', label: 'Note' })[0];
+      if (field && field.focused && !field.value) return;
+      const editing = async t => {
+        const start = Date.now();
+        for (;;) {
+          const now = await read(true), f = query(now, { role: 'field', label: 'Note' })[0];
+          if (f && !f.value && (f.focused || query(now, { label: 'Done', role: 'button', region: 'top' }).length)) return true;
+          if (Date.now() - start > t * 1000) return false;
+          await sleep(0.3);
+        }
+      };
+      if (btn && btn.enabled) { await tapAt(btn); if (await editing(5)) return; continue; }
+      if (field && !field.value) { await tapAt(field); if (await editing(3)) return; continue; }
+      await key('cmd+n'); await sleep(0.8);
+    }
+    throw miss(S.snap, 'New note', 'could not start a new note:');
+  },
+  // Add lines at the end of the note that is open (paste:true pastes the clipboard instead of typing).
+  async append(text, opts) {
+    const o = opts || {};
+    const f = await waitFor({ role: 'field', label: 'Note' });
+    if (!f.focused) { await tapAt(f); await sleep(0.5); }
+    await key('cmd+down'); await key('return');
+    if (o.paste) { await key('cmd+v'); await sleep(1.2); await alerts.allowPaste(); }
+    if (text) await typeLines(text);
+    await sleep(0.3);
+    await tap({ label: 'Done', region: 'top' }, { optional: true, timeout: 0 });
+  },
+  // The text of the note that is open, and how many attachments (pasted photos) it holds.
+  async read() {
+    const snap = await read(true);
+    const f = query(snap, { role: 'field', label: 'Note' })[0];
+    // A pasted photo or file is one object-replacement character in the text.
+    const text = f ? f.value : '';
+    return { text, attachments: (text.match(/\uFFFC/g) || []).length };
+  },
+  // Back to the list of notes: returns the titles on screen (newest first).
+  async list() {
+    await app.open('Notes');
+    for (let i = 0; i < 3; i++) {
+      const snap = await read(true);
+      if (query(snap, { role: 'search' }).length && !query(snap, { role: 'field', label: 'Note' }).length) break;
+      const done = query(snap, { label: 'Done', region: 'top' })[0];
+      if (done) { await tapAt(done); await sleep(0.4); continue; }
+      const back = query(snap, { role: 'button', region: 'top-left' })[0];
+      if (back) { await tapAt(back); await sleep(0.7); } else break;
+    }
+    const snap = await read(true);
+    if (query(snap, { label: 'Folders', role: 'text' }).length) { await tap({ role: 'button', label: 'Notes', exact: true }); await sleep(0.7); }
+    return (await read(true)).els.filter(e => e.role === 'StaticText' && e.w > 300 && e.cy > 180).map(e => e.label);
+  },
+  // True when a note whose title starts with this is in the list.
+  async exists(title) { const l = await notes.list(); return l.some(t => lc(t).startsWith(lc(title))); },
+  async open(title) { await notes.list(); await tap({ role: 'text', label: title }); await waitFor({ role: 'field', label: 'Note' }); },
+};
+
+const sheet = {
+  // A share sheet / action sheet / context menu on screen: press the item with this label (scrolls the sheet if needed).
+  async choose(label, opts) { await tap({ menu: label }, opts); },
+  // Sheets and popovers leave with a downward swipe; context menus with their "Dismiss context menu" button.
+  async dismiss() {
+    const snap = await read(true);
+    const d = query(snap, { label: 'Dismiss context menu' })[0];
+    if (d) { await tapAt(d); await sleep(0.5); return; }
+    await swipe([0.5, 0.12], [0.5, 0.95], 250); await sleep(0.7);
+  },
+};
+const menu = {
+  // Long-press a block, then pick an item of the context menu that opens: menu.longPressChoose('Bench A', 'Delete').
+  async longPressChoose(target, item, seconds) {
+    await longPress(target, seconds || 0.9);
+    await tap({ menu: item }, { timeout: 4 });
+  },
+  // A "More" (...) button, then an item of its menu.
+  async moreChoose(item, moreSel) { await tap(moreSel || { label: 'More', role: 'button', region: 'top' }); await tap({ menu: item }, { timeout: 4 }); },
+};
+const spotlight = {
+  // Search the phone (Cmd-Space) and open the top hit: the way to reach an app that is not in the APPS table.
+  async open(name) {
+    await device.home();
+    await key('cmd+space'); await sleep(0.8);
+    await type(name); await sleep(1.2);
+    await key('return'); await sleep(1.5);
+    S.guarding = true; try { const snap = await read(true); S.opened.add(lc(snap.app)); S.want = { name: snap.app, args: { name } }; } finally { S.guarding = false; }
+    note(`spotlight -> ${S.snap.app}`);
+    return S.snap.app;
+  },
+};
+
+const safari = {
+  // safari.open('apple.com') or a search phrase: a NEW tab unless newTab:false, waits for the page, returns {url, title}.
+  async open(urlOrQuery, opts) {
+    const o = opts || {};
+    await app.open('Safari');
+    if (o.newTab !== false) { await key('cmd+t'); await sleep(0.7); }
+    await key('cmd+l'); await sleep(0.5);
+    await type(urlOrQuery, { keys: true });
+    await key('return');
+    await sleep(1.2);
+    await safari.loaded();
+    note(`safari: ${urlOrQuery}`);
+    return o.title === false ? { url: await safari.url() } : { url: await safari.url(), title: await safari.title() };
+  },
+  async search(query) { return safari.open(query, { title: false }); },
+  async newTab() { await app.open('Safari'); await key('cmd+t'); await sleep(0.7); },
+  // Close the tab in front (Cmd-W); the tab before it comes forward.
+  async closeTab() { await app.open('Safari'); await key('cmd+w'); await sleep(1.0); await safari.unfocus(); note('safari: closed the tab in front'); },
+  // The page has stopped changing. A page that focuses its own search box hides Safari's bar: step out of the box.
+  async loaded(timeout) { await settle(timeout || 12, 6); await safari.unfocus(); },
+  async unfocus() {
+    const snap = await read();
+    if (!query(snap, { label: 'Address', role: 'field' }).length) {
+      const done = query(snap, { label: 'Done', role: 'button', region: 'bottom' })[0];
+      if (done) { await tapAt(done); await sleep(0.5); }
+    }
+  },
+  async url() { const e = await waitFor({ label: 'Address', role: 'field' }, { timeout: 3, optional: true }); return e ? clean(e.value) : ''; },
+  // The page's own title, read off the share sheet's header (then the sheet is closed).
+  async title() {
+    await safari.unfocus();
+    await tap('Page Menu', { expect: { label: 'Share', role: 'button' } });
+    await tap({ label: 'Share', role: 'button' }, { expect: 'Copy' });
+    const snap = await read();
+    const head = snap.els.filter(e => e.role === 'Other' && e.cy < query(snap, 'Copy')[0].cy && e.label);
+    const title = head.length ? clean(head[0].label) : '';
+    await sheet.dismiss();
+    await waitFor({ label: 'Address', role: 'field' }, { timeout: 4, optional: true });
+    note(`safari title: "${title}"`);
+    return title;
+  },
+  // Titles of the open tabs in this tab group, as the tab overview lists them.
+  async tabs() {
+    await safari.unfocus();
+    await tap('Tabs', { expect: { label: /Tab Group/ } });
+    const snap = await read();
+    const titles = snap.els.filter(e => e.role === 'Other' && e.label && e.cy > 100 && e.cy < S.H - 110).map(e => clean(e.label));
+    const count = (snap.els.map(e => e.label).join(' ').match(/(\d+) Tabs?, Tab Group/) || [])[1];
+    await key('escape'); await sleep(0.7);
+    return { visible: titles, count: count ? Number(count) : null };
+  },
+  // The readable text of the page: {pages: n} reads n screens (scrolling down). Links and headings included.
+  async readPage(opts) {
+    const o = opts || {};
+    const seen = new Set(), out = [];
+    for (let p = 0; p < (o.pages || 1); p++) {
+      const snap = await read(true);
+      for (const e of snap.els) {
+        if (!['StaticText', 'Link', 'Heading', 'Other', 'TextView'].includes(e.role)) continue;
+        if (e.cy > S.H - 100 && !snap.keyboard) continue;
+        const t = clean(textOf(e)).replace(/\[Highlight (start|end)\]/g, '').replace(/\s+/g, ' ').trim();
+        if (t.length < 2 || seen.has(t)) continue;
+        seen.add(t); out.push(t);
+      }
+      // A PDF or an image page has no text in the tree: read this screen's pixels instead.
+      if (p === 0 && out.join(' ').length < 200) o.ocr = true;
+      if (o.ocr) { const t = (await ocrText()).split('\n').filter(l => !seen.has(l)); t.forEach(l => seen.add(l)); if (p === 0) out.length = 0; out.push(t.join(' ')); }
+      if (p < (o.pages || 1) - 1) { await tools.scroll({ direction: 'down', verify: false }); touched(); await sleep(0.7); }
+    }
+    return out.join('\n');
+  },
+  // Sentences on the page (one screen, or opts.pages) that match a pattern: full sentences only, longest first.
+  async sentences(pattern, opts) {
+    const text = await safari.readPage(opts);
+    const re = pattern instanceof RegExp ? pattern : new RegExp(str(pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const all = text.split('\n').flatMap(l => l.split(/(?<=[.!?])\s+/)).map(s => s.trim()).filter(s => s.split(' ').length >= 6 && re.test(s));
+    return all.sort((a, b) => b.length - a.length);
+  },
+  // Open the n-th organic result of a search page (skips ads, the search engine's own chrome and "People also ask").
+  // A result that turns out to be a PDF or an empty page (no readable text) is left and the next one is tried.
+  async openResult(n) {
+    const tried = [];
+    for (let k = n || 0; k < (n || 0) + 4; k++) {
+      let snap = await read(true), links = [];
+      for (let page = 0; page < 3; page++) {
+        const all = snap.els.filter(e => e.role === 'Link' && e.cy > 150 && e.cy < S.H - 110 && e.label.length > 8
+          && !/^(AI Mode|All|Images|Videos|Shopping|Forums|News|Maps|More|Go to Google|Notifications|PDF|https?:|Sign in|Feedback)/i.test(e.label));
+        // A result's title is a level-3 heading link; other links are chips, sitelinks and related searches.
+        const titles = all.filter(e => e.value === '3' && !tried.includes(e.label));
+        links = titles.length || page < 2 ? titles : all.filter(e => !tried.includes(e.label));
+        if (links.length || page === 2) break;
+        await tools.scroll({ direction: 'down', verify: false }); touched(); await sleep(0.7); snap = await read(true);
+      }
+      links = links.filter(e => !tried.includes(e.label));
+      if (!links.length) break;
+      const e = links[0];
+      tried.push(e.label);
+      await tapAt(e);
+      await sleep(1.5);
+      await safari.loaded();
+      const body = (await read()).els.filter(x => ['StaticText', 'Link', 'Heading'].includes(x.role)).map(textOf).join(' ');
+      const url = await safari.url();
+      // (a related-search chip leaves the address bar holding a query, not a site)
+      if (/\s/.test(url) || !/\./.test(url)) { note(`"${e.label.slice(0, 40)}" was another search, not a result: next one`); continue; }
+      if (body.length >= 300) { note(`safari result: "${e.label.slice(0, 50)}" at ${url}`); return { url, result: e.label }; }
+      note(`safari result "${e.label.slice(0, 40)}" has no readable text (a PDF?): back, next one`);
+      await tap({ label: 'Back', role: 'button', region: 'bottom' }); await sleep(1.2); await safari.loaded(8);
+    }
+    throw new Error(`no readable result page among: ${tried.join(' | ')}`);
+  },
+  async back() { await app.open('Safari'); await tap({ label: 'Back', role: 'button', region: 'bottom' }); await safari.loaded(8); },
+};
+
+const photos = {
+  // The newest item in the library (a screenshot just taken is this one), opened in the viewer.
+  async openLatest() {
+    await app.open('Photos', { fresh: true });
+    await waitFor({ role: 'image' }, 8);
+    await sleep(0.8);
+    await tap({ role: 'image', last: true }, { expect: { label: 'Share', role: 'button' } });
+    return photos.info();
+  },
+  // Search the library ('cat', 'screenshot', 'beach 2025'): returns how many results; the grid is left on screen.
+  async search(query) {
+    await app.open('Photos', { fresh: true });
+    await tap({ label: 'Search', role: 'button', region: 'bottom' }, { expect: { role: 'search' } });
+    const f = await waitFor({ role: 'search' });
+    if (!f.focused) { await tapAt(f); await sleep(0.4); }
+    await type(query, { keys: true });
+    const hit = await waitFor({ label: /\d+ Results?|No Results/i }, { timeout: 10, optional: true });
+    await sleep(0.6);
+    const n = hit ? Number((hit.label.match(/([\d,]+) Result/) || [0, '0'])[1].replace(/,/g, '')) : 0;
+    note(`photos search "${query}": ${n} results`);
+    return { results: n };
+  },
+  // Open the n-th result of the search grid (photos only unless kind:'any'), in the viewer.
+  async openResult(n, opts) {
+    const o = opts || {};
+    const snap = await read(true);
+    const grid = snap.els.filter(e => e.role === 'Image' && (o.kind === 'any' ? /Photo|Video/.test(e.label) : /Photo/.test(e.label)) && e.w > 60 && e.cy > 120 && e.cy < S.H - 110);
+    if (!grid.length) throw miss(snap, { role: 'image', label: 'Photo' }, 'no photo in the grid:');
+    await tapAt(grid[Math.min(n || 0, grid.length - 1)]);
+    await waitFor({ label: 'Share', role: 'button' }, 6);
+    return photos.info();
+  },
+  // What the viewer says about the item in front: {when, position}.
+  async info() {
+    const snap = await read();
+    const top = snap.els.filter(e => e.role === 'StaticText' && e.cy < 112).map(e => e.label);
+    const pos = snap.els.find(e => /Photo chooser/i.test(e.label));
+    return { when: top.join(' '), position: pos ? pos.value : '' };
+  },
+  // Copy the item in the viewer to the clipboard (More > Copy); checks the clipboard now holds an image.
+  async copy() {
+    await tap({ label: 'More', role: 'button', region: 'top' }, { expect: { label: 'Copy', role: 'button' } });
+    await tap({ label: 'Copy', role: 'button', exact: true });
+    await sleep(0.7);
+    const c = await tools.get_clipboard({});
+    if (!c || !c.contains_image) throw new Error('Photos > More > Copy ran but the clipboard holds no image');
+    note('photo copied to the clipboard');
+    return true;
+  },
+  async share(target) { await tap({ label: 'Share', role: 'button' }, { expect: 'Copy Photo' }); await sheet.choose(target); },
+};
+
+const voiceMemos = {
+  // Record for N seconds, stop, and (optionally) name the recording. Ends on the list with the new memo expanded.
+  async record(seconds, name) {
+    await app.open('Voice Memos', { fresh: true });
+    await tap({ label: 'Record', role: 'button' }, { expect: { label: 'Stop', role: 'button' } });
+    await sleep(seconds);
+    await tap({ label: 'Stop', role: 'button' }, { expect: { label: 'More', role: 'button', region: 'top' }, wait: 6 });
+    const f = await waitFor({ role: 'field', region: 'top' }, { timeout: 4, optional: true });
+    const auto = f ? f.value || f.label : '';
+    note(`voice memo recorded (${seconds}s) as "${auto}"`);
+    if (name) await voiceMemos.rename(name);
+    return { name: name || auto };
+  },
+  // Rename the expanded recording (More > Rename; a tap on the title itself starts multi-select instead).
+  async rename(name) {
+    await tap({ label: 'More', role: 'button', region: 'top' }, { expect: { label: 'Rename', role: 'button' } });
+    await tap({ label: 'Rename', role: 'button' }, { expect: { role: 'field', focused: true } });
+    await type(name, { clear: true, keys: true });
+    await key('return');
+    await waitFor({ role: 'field', value: name }, 5);
+    note(`voice memo renamed "${name}"`);
+  },
+  // Names (with date/time and length) of the recordings on screen.
+  async list() {
+    await app.open('Voice Memos');
+    const snap = await read(true);
+    const rowsNow = snap.els.filter(e => (e.role === 'Button' && /\d+ (second|minute|hour)/.test(e.value)) || (e.role === 'TextField' && e.cy < 300)).map(e => clean(textOf(e)));
+    return rowsNow;
+  },
+};
+
+const settings = {
+  // Walk a path of rows from the first screen: settings.go('General', 'About'). Read-only: it only opens pages.
+  async go(...path) {
+    await app.open('Settings', { fresh: true });
+    for (const p of path.flat()) { await tap({ label: p, role: ['Button', 'Cell', 'StaticText'] }); await sleep(0.8); }
+    await settle(4);
+    return rows(60);
+  },
+  // Straight to a page by deep link: about, storage, general, wifi, bluetooth, battery, display, sounds, notifications,
+  // privacy, keyboard, software_update, cellular, focus, screen_time, accessibility, wallpaper, siri, camera, safari.
+  async open(page) {
+    const P = { about: 'General&path=About', storage: 'General&path=STORAGE_MGMT', general: 'General', wifi: 'WIFI', bluetooth: 'Bluetooth', battery: 'BATTERY_USAGE',
+      display: 'DISPLAY', sounds: 'Sounds', notifications: 'NOTIFICATIONS_ID', privacy: 'Privacy', keyboard: 'General&path=Keyboard', software_update: 'General&path=SOFTWARE_UPDATE_LINK',
+      cellular: 'MOBILE_DATA_SETTINGS_ID', focus: 'DO_NOT_DISTURB', screen_time: 'SCREEN_TIME', accessibility: 'ACCESSIBILITY', wallpaper: 'Wallpaper', siri: 'SIRI', camera: 'CAMERA', safari: 'SAFARI' };
+    const path = P[lc(page).replace(/[ -]/g, '_')];
+    if (!path) throw new Error(`settings.open knows ${Object.keys(P).join(', ')}; for another page use settings.go('General', '...')`);
+    try { await tools.open_url({ url: 'prefs:root=' + path }); } catch (e) { note(`settings deep link failed (${str(e.message).slice(0, 60)}): walking there`); }
+    touched(); await sleep(0.8);
+    S.guarding = true; try { const snap = await read(true); S.opened.add(lc(snap.app)); S.want = { name: snap.app, args: { bundle_id: APPS.settings } }; } finally { S.guarding = false; }
+    if (lc(S.snap.app) !== 'settings') throw new Error(`asked for Settings but "${S.snap.app}" is in front`);
+    note(`settings: ${page}`);
+  },
+  // {iosVersion, modelName, capacity, available} from General > About.
+  async about() {
+    await settings.open('about');
+    await waitFor({ label: /iOS Version/ }, 8);
+    const t = await screenText();
+    const g = re => (t.match(re) || [])[1] || '';
+    const r = { iosVersion: g(/iOS Version, ([\d.]+)/), modelName: g(/Model Name, (.+)/), capacity: g(/Capacity, (.+)/), available: g(/Available, (.+)/) };
+    note(`settings about: iOS ${r.iosVersion}, ${r.modelName}`);
+    return r;
+  },
+  // {used: '212.91 GB of 256 GB used', usedGB, totalGB} from General > iPhone Storage.
+  async storage() {
+    await settings.open('storage');
+    const used = await readMatch(/([\d.,]+ [GMT]B of [\d.,]+ [GMT]B used)/, 15);
+    if (!used) throw new Error('iPhone Storage did not show "X GB of Y GB used" within 15 s');
+    const m = used.match(/([\d.,]+) ([GMT]B) of ([\d.,]+) ([GMT]B)/);
+    note(`settings storage: ${used}`);
+    return { used, usedGB: m ? m[1] : '', totalGB: m ? m[3] : '' };
+  },
+};
+
+const reminders = {
+  // reminders.create('Buy milk', {date: 'tomorrow', time: '09:00'}): date is today | tomorrow | weekend | next week;
+  // time is one of 09:00 12:00 15:00 18:00 21:00 (the quick menu's). Returns the row text as the list shows it.
+  async create(title, opts) {
+    const o = opts || {};
+    await app.open('Reminders', { fresh: true });
+    await tap({ label: 'New Reminder', role: 'button' }, { expect: { role: 'field', label: 'Title' } });
+    await type(title, { keys: true });
+    if (o.date) {
+      const want = { today: /^Today/, tomorrow: /^Tomorrow/, weekend: /^This Weekend/, 'this weekend': /^This Weekend/, 'next week': /^Next Week/ }[lc(o.date)];
+      if (!want) throw new Error(`reminders.create date is today | tomorrow | weekend | next week (got "${o.date}"); for another date use "Edit Details"`);
+      await tap({ label: 'Date', role: 'button' }, { expect: { label: want } });
+      await tap({ label: want, role: 'button' }, { expect: { label: 'Time', role: 'button' } });
+    }
+    if (o.time) {
+      const hh = str(o.time).replace(/^(\d):/, '0$1:').slice(0, 5);
+      await tap({ label: 'Time', role: 'button' }, { expect: { label: /^\d\d:00/ } });
+      const item = await waitFor({ label: new RegExp('^' + hh), role: 'button' }, { timeout: 2, optional: true });
+      if (!item) { await sheet.dismiss(); throw new Error(`the Time menu offers 09:00 12:00 15:00 18:00 21:00, not ${o.time}: use "Edit Details" for a custom time`); }
+      await tapAt(item); await sleep(0.5);
+    }
+    await tap({ label: 'Done', role: 'button', region: 'top' });
+    const row = await waitFor({ label: new RegExp('^' + str(title).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ',') }, 6);
+    note(`reminder: ${row.label}`);
+    return { row: row.label };
+  },
+  async list() { await app.open('Reminders'); const snap = await read(true); return snap.els.filter(e => /, (Incomplete|Completed)/.test(e.label)).map(e => e.label); },
+};

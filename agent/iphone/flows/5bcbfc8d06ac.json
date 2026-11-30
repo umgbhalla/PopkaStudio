@@ -1,0 +1,17 @@
+{
+  "task": "In Settings, read the iOS version and the storage used (do not change anything), and write both into a new note titled 'Bench E'.",
+  "app": null,
+  "programs": [
+    {
+      "code": "async () => {\n  const a = await settings.about();\n  const s = await settings.storage();\n  await notes.create('Bench E', `iOS ${a.iosVersion}\\nStorage used: ${s.used}`);\n  return {ios: a.iosVersion, used: s.used};\n}",
+      "input": null
+    }
+  ],
+  "proof": "Bench E",
+  "risk": "navigation",
+  "verified_on": {
+    "date": "2026-11-30 20:28",
+    "model": "claude-sonnet-5-5"
+  },
+  "replays": 0
+}
