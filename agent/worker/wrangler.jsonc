@@ -1,0 +1,10 @@
+{
+  // popka-agent: the phone's door from the internet. The Mac that holds the iPhone dials in (outbound WebSocket, no
+  // open ports); a task sent here goes down that socket, phone.py runs it, the result comes back.
+  "name": "popka-agent",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "Hub" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }],
+  "observability": { "enabled": true }
+}
