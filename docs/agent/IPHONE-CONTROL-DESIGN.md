@@ -45,14 +45,33 @@ cheap and provably. The model plans and writes code; it does not click.
 6. **Policy.** read_only runs freely; navigation runs freely; side_effect (send, buy, delete, call, settings) needs a
    spoken "yes" on the watch before the program's first side-effect step. The model never sees or types a passcode.
 
+## As built on 2026-11-30 (agent/iphone/FABLE-UPGRADE.md, BENCH.md)
+
+The Phone API (layer 2) became a prelude, `agent/iphone/skills.js`, that runs in front of every program inside Poki's
+run_code: the screen as blocks, selectors resolved on the host (`{role, label, region, near, nth, menu ...}`; no
+coordinates anywhere the planner can see), verbs that wait for their target, and app skills (Safari, Notes, Photos,
+Voice Memos, Settings, Reminders, clipboard, sheets, menus). The planner's briefing is `prompt.py` (13 worked programs).
+What changed against the contracts below:
+- Poki is no longer run unmodified: `agent/iphone/patches/poki.patch` adds the AX-only read, a trusted viewport, the
+  run_code caps (15 min, 1500 calls), catchable unknown deliveries, key typing, an F13 key, a Shift tap on keyboard
+  attach and OCR at full resolution. It is still a separate AGPL process.
+- observe() is the prelude's `rows()`: `Role "label" val="value" (region) flags`, the same words a selector matches.
+  A failed program returns its step log AND the screen rows, so there is no diff read between turns.
+- Receipts are the prelude's step log (one line per verb), not Poki's per-call JSON.
+- The host owns three more things: the keep-awake nudge (the phone locks after 1-2 min without a touch or key, and
+  reads do not count), a guard that leaves an app a notification pulled in front, and the refusal to type into an app
+  the program did not open.
+- A flow is saved only when ONE program did the whole task.
+
 ## Budgets (what done looks like)
 
-| | Now (agent3, measured) | Target |
-| --- | --- | --- |
-| first-time task (Notes: write a note) | 5 calls, 130 s, $0.031 | <= 3 calls, <= 45 s, <= $0.03 |
-| repeat task (a saved flow) | n/a | 0 model calls, <= 15 s, $0 |
-| read of a screen | 1.6 s (Poki) | 0.5 s (ipb's batched attr-52 read, MIT; upstream to Poki) |
-| tap | 6 s inside a program (gate re-warm) | <= 0.5 s (one gate per program) |
+| | agent3 (measured) | Target | 2026-11-30, after the upgrade (measured) |
+| --- | --- | --- | --- |
+| first-time task (Notes: write a note) | 5 calls, 130 s, $0.031 | <= 3 calls, <= 45 s, <= $0.03 | Settings -> Notes: 2 calls, 36-45 s, $0.007 (prompt cached) to $0.024 (cold) |
+| a multi-app task (web -> clipboard -> Notes) | not attempted | - | 2 calls, 86 s, $0.025, one program |
+| repeat task (a saved flow) | n/a | 0 model calls, <= 15 s, $0 | saved for six tasks; replay of the new ones not yet run on the phone |
+| read of a screen | 1.6 s (Poki) | 0.5 s (ipb's batched attr-52 read, MIT; upstream to Poki) | 1.0 s (tree only, no screenshot) |
+| tap | 6 s inside a program (gate re-warm) | <= 0.5 s (one gate per program) | 0.5 s; a selector action with its reads about 2 s |
 
 ## Phases (each ends with a run on the phone, committed)
 
