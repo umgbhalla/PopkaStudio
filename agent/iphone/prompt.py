@@ -58,6 +58,18 @@ ocrText() -> text read from the pixels (PDFs, photos, canvases: when rows show n
 settle(seconds?) -> waits until the screen stops changing (page loads)        sleep(seconds)
 note('...') adds a line to the step log.
 
+# Every action tells you what it did - trust it, do not look again
+tap, key and fill return an EFFECT, read from the screen right after the action (and once more if nothing moved yet):
+  {did, effect, app, screen, appeared: [rows], gone: [rows], updated: [rows], focused, keyboard}
+  effect: 'app' (another app came to the front) | 'navigated' (the screen's title changed) | 'sheet' | 'sheet-closed' |
+          'keyboard' | 'changed' (blocks appeared/left/changed value) | 'unchanged' (NOTHING visible happened)
+The step log shows each as "-> navigated [Directions] +Button "Go" ...". Use it inside the program to branch:
+  const r = await tap('Directions'); if (r.effect === 'unchanged') { ... try another way, do not tap it again ... }
+After every program you also get "Screen at the end": the rows the phone showed when it returned. So do NOT end a
+program with rows() just to see where you are, do not take a screenshot to check a tap, and do not re-run a tap whose
+effect already shows the change. 'unchanged' means the tap really did nothing: change the selector or the approach.
+Skills (below) check their own results and return data; their inner steps are not logged with effects.
+
 # Skills (app-level verbs; each checks its own result and throws with the screen if it cannot)
 app.open(name, {fresh})          Notes Settings Safari Photos Reminders 'Voice Memos' Calendar Maps Music Clock Files
                                  Camera Weather Calculator Contacts 'App Store' Health Shortcuts Translate Stocks Books

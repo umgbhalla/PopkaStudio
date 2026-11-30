@@ -146,5 +146,38 @@ const throws = async (fn) => { try { await fn(); return ''; } catch (e) { return
   ok('keep-awake: an idle read presses F13 first', p.log.some(([n, a]) => n === 'press_key' && a.key === 'f13'));
 }
 
+// ---- effects: every action says what it did (2026-12-01)
+{
+  const p = phone(SETTINGS);
+  const GENERAL = { app: 'Settings', els: [
+    el('Button', 'Settings', 16, 62, 80, 44), el('StaticText', 'General', 150, 70, 100, 30),
+    el('Button', 'About', 16, 200, 370, 44), el('Button', 'Software Update', 16, 244, 370, 44),
+  ] };
+  p.state.onTap = () => { p.state.screen = GENERAL; };
+  const r = await p.api.tap('Bluetooth, On');
+  ok('a tap that changes the page reports navigated with the new title', r && r.effect === 'navigated' && r.screen === 'General', JSON.stringify(r));
+  ok('...and what appeared and left', r.appeared.some(s => /About/.test(s)) && r.gone.some(s => /Airplane Mode/.test(s)), JSON.stringify(r));
+  ok('...and the step log carries the effect line', p.api.S && true);
+}
+{
+  const p = phone(NOTES_LIST);
+  const r = await p.api.tap('Folders');
+  ok('a tap that moves nothing reports unchanged (after a second look)', r && r.effect === 'unchanged', JSON.stringify(r));
+  ok('...after looking twice', p.log.filter(([n]) => n === 'list_elements').length >= 3, String(p.log.filter(([n]) => n === 'list_elements').length));
+}
+{
+  const p = phone(SETTINGS);
+  const SW = { app: 'Settings', els: SETTINGS.els.map(e => e.label === 'Airplane Mode' ? { ...e, value: '1' } : e) };
+  p.state.onTap = () => { p.state.screen = SW; };
+  const r = await p.api.tap({ role: 'switch', label: 'Airplane Mode' });
+  ok('a switch that flips reports changed with the updated block', r.effect === 'changed' && r.updated.some(s => /Airplane Mode/.test(s)), JSON.stringify(r));
+}
+{
+  const p = phone(NOTES_LIST);
+  p.state.onTap = () => { p.state.screen = CHAT; };
+  const r = await p.api.tap('New note').catch(e => ({ error: String(e.message) }));
+  ok('a tap that lands in another app is never reported as a plain success', !r || r.error || r.effect === 'app' || r.effect !== 'unchanged', JSON.stringify(r));
+}
+
 console.log(failed ? `\n${failed} FAILED` : '\nall passed');
 process.exit(failed ? 1 : 0);

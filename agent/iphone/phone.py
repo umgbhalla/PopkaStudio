@@ -105,7 +105,8 @@ def as_arrow(code):
 def wrap(code, host=False):
     extra = (HERE / "bench_host.js").read_text() if host else ""  # (the benchmark's own setup/checks: it may delete its items)
     return ("async () => {\n" + SKILLS.read_text() + "\n" + extra + "\nconst __main = (" + as_arrow(code) + ");\n"
-            "try { const __r = await __main(); return {ok: true, result: __r === undefined ? null : __r, steps: __log, reads: S.reads, inputs: S.inputs}; }\n"
+            "try { const __r = await __main(); let end = ''; try { end = S.snap ? rowsOf(S.snap.at && Date.now() - S.snap.at < 3000 && !S.dirty ? S.snap : await read(true), 30) : ''; } catch (_) {}\n"
+            "  return {ok: true, result: __r === undefined ? null : __r, steps: __log, screen: end, reads: S.reads, inputs: S.inputs}; }\n"
             "catch (e) { let screen = ''; try { screen = rowsOf(await read(true), 70); } catch (_) {}\n"
             "  return {ok: false, error: String((e && e.message) || e), steps: __log, screen, reads: S.reads, inputs: S.inputs}; }\n}")
 
@@ -129,6 +130,8 @@ def receipt2(text):
     out = ["steps:"] + ["  " + s for s in steps[-80:]]
     if ok:
         out.append("returned: " + json.dumps(result, ensure_ascii=False)[:6000])
+        if screen:
+            out.append("Screen at the end (no need to read it again):\n" + screen)
         if result is None and not steps:
             out.append("(the program made no device call and returned nothing: is it one async arrow function that awaits its steps and returns a value?)")
     else:

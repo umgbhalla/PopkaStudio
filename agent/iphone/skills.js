@@ -14,7 +14,7 @@
 const __log = [];
 const __t0 = Date.now();
 const note = s => { __log.push(`${((Date.now() - __t0) / 1000).toFixed(1)}s ${s}`); };
-const S = { snap: null, dirty: true, lastInput: 0, lastActive: 0, W: 402, H: 874, reads: 0, inputs: 0, opened: new Set(), want: null, lastTapTop: false, hijacked: false, guarding: false };
+const S = { depth: 0, lastEffect: null, snap: null, dirty: true, lastInput: 0, lastActive: 0, W: 402, H: 874, reads: 0, inputs: 0, opened: new Set(), want: null, lastTapTop: false, hijacked: false, guarding: false };
 // Apps a stray tap must never act in. (2026-11-30: a WhatsApp banner slid under a tap on Voice Memos' Cancel and the
 // tap opened a group chat. Nothing was typed, but the next verb would have typed into it.)
 const SENSITIVE = /whatsapp|messages|mail|telegram|signal|slack|instagram|messenger|phone|facetime|wallet|pay|bank|discord|teams|outlook|linkedin|snapchat|twitter|threads|contacts/i;
@@ -256,6 +256,58 @@ function miss(snap, sel, what) {
   return new Error(`${what || 'no block matches'} ${selText(sel)} in ${snap.app || 'home'}.` + (close.length ? `\nClosest:\n${close.join('\n')}` : '') + `\nScreen now:\n${rowsOf(snap, 60)}`);
 }
 
+// ------------------------------------------------------------------ effects ------------------------------------------
+// Every action says what it did to the screen, so neither the program nor the planner has to look again. (2026-12-01:
+// verbs returned true / nothing and logged "tap Button X"; the planner could not trust a tap and re-read rows, took
+// screenshots and re-tapped - Maps task j spent 4 of its 7 model calls that way. The read was already being made.)
+// effect: app (another app in front) | navigated (the screen's title changed) | sheet | sheet-closed | keyboard |
+//         changed (blocks appeared, left or changed value/selection/focus) | unchanged (nothing visible happened).
+function keyOf(e) { return e.role + '|' + textOf(e); }
+function screenTitle(snap) {
+  if (!snap) return '';
+  const c = snap.els.filter(e => e.cy < 150 && /Heading|StaticText|Header/.test(e.role) && textOf(e).length > 0 && textOf(e).length < 48)
+    .sort((a, b) => a.cy - b.cy);
+  return c.length ? textOf(c[0]) : '';
+}
+function effectOf(before, after, did) {
+  const b = new Map(), a = new Map();
+  for (const e of (before ? before.els : [])) if (textOf(e)) b.set(keyOf(e), e);
+  for (const e of after.els) if (textOf(e)) a.set(keyOf(e), e);
+  const appeared = [...a.keys()].filter(k => !b.has(k)).map(k => describe(a.get(k)));
+  const gone = [...b.keys()].filter(k => !a.has(k)).map(k => describe(b.get(k)));
+  const updated = [...a.keys()].filter(k => b.has(k) && (b.get(k).value !== a.get(k).value || b.get(k).selected !== a.get(k).selected || b.get(k).focused !== a.get(k).focused)).map(k => describe(a.get(k)));
+  const t0 = screenTitle(before), t1 = screenTitle(after);
+  let effect = 'unchanged';
+  if (!before) effect = 'changed';
+  else if (lc(before.app) !== lc(after.app)) effect = 'app';
+  else if (after.sheet && !before.sheet) effect = 'sheet';
+  else if (!after.sheet && before.sheet) effect = 'sheet-closed';
+  else if (after.keyboard && !before.keyboard) effect = 'keyboard';
+  else if (t1 && t1 !== t0 && gone.length) effect = 'navigated';
+  else if (appeared.length || gone.length || updated.length) effect = 'changed';
+  const eff = { did, effect, app: after.app || '(home or lock screen)', screen: t1, appeared: appeared.slice(0, 8), gone: gone.slice(0, 6), updated: updated.slice(0, 6) };
+  if (appeared.length > 8) eff.moreAppeared = appeared.length - 8;
+  if (after.keyboard) eff.keyboard = true;
+  const foc = after.els.find(e => e.focused);
+  if (foc) eff.focused = describe(foc);
+  return eff;
+}
+function effLine(eff) {
+  return '-> ' + eff.effect + (eff.screen ? ' [' + eff.screen + ']' : '') + (eff.effect === 'app' ? ' ' + eff.app : '')
+    + (eff.appeared.length ? ' +' + eff.appeared.slice(0, 3).join(' +') : '') + (eff.gone.length ? ' -' + eff.gone.slice(0, 2).join(' -') : '')
+    + (eff.updated.length ? ' ~' + eff.updated.slice(0, 2).join(' ~') : '');
+}
+// The read after an input (made anyway); an 'unchanged' gets one more look, because animations lag the touch.
+async function settleEffect(before, did) {
+  let after = await read(true);
+  let eff = effectOf(before, after, did);
+  if (eff.effect === 'unchanged') { await tools.wait({ seconds: 0.7 }); after = await read(true); eff = effectOf(before, after, did); }
+  note('   ' + effLine(eff));
+  S.lastEffect = eff;
+  return eff;
+}
+const inSkill = () => S.depth > 0;
+
 // ------------------------------------------------------------------ 2. verbs --------------------------------------------
 
 async function sleep(seconds) {
@@ -312,11 +364,12 @@ async function tap(sel, opts) {
   if (!e && !o.optional) throw miss(S.snap, sel, 'no block matches (also scrolled down to look):');
   if (!e) { note(`skip tap ${selText(sel)} (not there)`); return false; }
   if (!e.enabled && !o.force) throw new Error(`${describe(e)} is disabled: it cannot be tapped yet`);
+  const before = S.snap;
   await tapAt(e);
   // Look once (the next verb reuses this read): if a notification stole the tap, the guard has put us back; tap again.
   S.hijacked = false;
-  await read(true);
-  if (S.hijacked) { S.hijacked = false; const again = await waitFor(sel, { timeout: 4, optional: true }); if (again) { await tapAt(again, 'again ' + describe(again)); await read(true); } }
+  let eff = inSkill() ? (await read(true), null) : await settleEffect(before, 'tap ' + describe(e));
+  if (S.hijacked) { S.hijacked = false; const again = await waitFor(sel, { timeout: 4, optional: true }); if (again) { await tapAt(again, 'again ' + describe(again)); eff = inSkill() ? (await read(true), null) : await settleEffect(before, 'tap again ' + describe(again)); } }
   if (o.expect !== undefined || o.gone !== undefined) {
     const ok = async t => o.expect !== undefined ? !!(await waitFor(o.expect, { timeout: t, optional: true, any: true })) : await waitFor(o.gone, { gone: true, timeout: t, optional: true });
     if (!(await ok(o.wait || 4))) {
@@ -324,8 +377,9 @@ async function tap(sel, opts) {
       if (again.length) { await tapAt(pick(S.snap, sel, again), 'again ' + describe(e)); }
       if (!(await ok(o.wait || 5))) throw miss(S.snap, o.expect !== undefined ? o.expect : o.gone, `tapped ${describe(e)} but ${o.expect !== undefined ? 'this never appeared:' : 'this never left:'}`);
     }
+    if (!inSkill()) eff = effectOf(before, S.snap, 'tap ' + describe(e));
   }
-  return true;
+  return eff || true;
 }
 async function longPress(sel, seconds) {
   const e = await waitFor(sel, { strict: true });
@@ -352,8 +406,10 @@ async function key(combo, count) {
   const parts = lc(combo).split('+').map(s => s.trim()).filter(Boolean);
   const k = parts.pop(), mods = parts.map(m => { if (!MOD[m]) throw new Error(`unknown modifier "${m}" in key("${combo}")`); return MOD[m]; });
   await frontGuard(`press ${combo}`);
+  const before = inSkill() ? null : await read();
   await tools.press_key({ key: KEYNAME[k] || k, ...(mods.length ? { modifiers: mods } : {}), ...(count > 1 ? { count } : {}), verify: false });
   touched(!/^(cmd|command)\+(h|tab|space)$/.test(lc(combo))); note(`key ${combo}${count > 1 ? ' x' + count : ''}`);
+  return before ? await settleEffect(before, 'key ' + combo) : true;
 }
 const TYPABLE = /^[\x20-\x7e\n]*$/;
 // type(text, {enter, clear, paste}): into the focused field. Plain ASCII is pressed on the keyboard (fast, and the
@@ -372,9 +428,11 @@ async function type(text, opts) {
 async function fill(sel, text, opts) {
   const o = opts || {};
   const e = await waitFor(sel, { timeout: o.timeout, strict: true });
+  const before = S.snap;
   if (!e.focused) await tapAt(e);
   await sleep(0.3);
   await type(text, { clear: true, enter: o.enter, paste: o.paste });
+  return inSkill() ? true : await settleEffect(before, 'fill ' + describe(e));
 }
 async function swipe(from, to, ms) {
   const P = { top: [0.5, 0.2], bottom: [0.5, 0.8], left: [0.15, 0.5], right: [0.85, 0.5], center: [0.5, 0.5] };
@@ -964,3 +1022,9 @@ const reminders = {
   },
   async list() { await app.open('Reminders'); const snap = await read(true); return snap.els.filter(e => /, (Incomplete|Completed)/.test(e.label)).map(e => e.label); },
 };
+
+// Skills check their own results; the verbs inside them skip the effect read (it would cost a read per inner step).
+for (const __o of [app, device, clipboard, alerts, sheet, menu, safari, notes, photos, voiceMemos, settings, reminders, spotlight]) for (const __k of Object.keys(__o)) if (typeof __o[__k] === 'function') {
+  const __f = __o[__k];
+  __o[__k] = async function (...a) { S.depth++; try { return await __f.apply(__o, a); } finally { S.depth--; } };
+}
