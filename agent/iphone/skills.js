@@ -265,7 +265,8 @@ function miss(snap, sel, what) {
 function keyOf(e) { return e.role + '|' + textOf(e); }
 function screenTitle(snap) {
   if (!snap) return '';
-  const c = snap.els.filter(e => e.cy < 150 && /Heading|StaticText|Header/.test(e.role) && textOf(e).length > 0 && textOf(e).length < 48)
+  // (iOS large titles sit lower than the nav bar: General's "General" read at the top-left below y 150 on 2026-12-01)
+  const c = snap.els.filter(e => e.cy < 215 && /Heading|StaticText|Header/.test(e.role) && textOf(e).length > 0 && textOf(e).length < 40 && !/[,.]s/.test(textOf(e)))
     .sort((a, b) => a.cy - b.cy);
   return c.length ? textOf(c[0]) : '';
 }
@@ -1024,7 +1025,8 @@ const reminders = {
 };
 
 // Skills check their own results; the verbs inside them skip the effect read (it would cost a read per inner step).
-for (const __o of [app, device, clipboard, alerts, sheet, menu, safari, notes, photos, voiceMemos, settings, reminders, spotlight]) for (const __k of Object.keys(__o)) if (typeof __o[__k] === 'function') {
+// (only async methods: a sync helper like notes._rows must stay sync - wrapping it broke bench setup on 2026-12-01)
+for (const __o of [app, device, clipboard, alerts, sheet, menu, safari, notes, photos, voiceMemos, settings, reminders, spotlight]) for (const __k of Object.keys(__o)) if (typeof __o[__k] === 'function' && __o[__k].constructor.name === 'AsyncFunction') {
   const __f = __o[__k];
   __o[__k] = async function (...a) { S.depth++; try { return await __f.apply(__o, a); } finally { S.depth--; } };
 }

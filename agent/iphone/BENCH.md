@@ -118,3 +118,10 @@ With k counted, the stretch tier is 5 of 6; i (Calendar) is the real failure.
 | stretch i-n (no skills) | 5/6 | 3-7 model calls each; Calendar event creation failed |
 
 Sonnet spend for every run in this file: $0.49 of the $20 budget.
+
+## effects 1 (actions report their effect) (2026-12-01 05:10): 2/2 pass, 12 model calls, 230 s, $0.064
+
+| Task | Pass | Path | Model calls | Programs (failed) | Seconds | Cost | What the host found |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| j | PASS | plan | 3 | 3 (1) | 102 | $0.015 | Bench J / Travel time: 44 min / Distance: 24 mi |
+| i | PASS | plan | 9 | 7 (0) | 128 | $0.049 | Bench I 0505, from 15:00 to 16:00, <email> |
