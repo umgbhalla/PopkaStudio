@@ -1,0 +1,17 @@
+{
+  "task": "Open the Notes app, create a new note whose first line is 'PopkaWatch v6' and second line is 'one keyboard, no flicker', then go back to the notes list and confirm the note is there.",
+  "app": "Notes",
+  "programs": [
+    {
+      "code": "async()=>{await tools.launch_app({bundle_id:'com.apple.mobilenotes',fresh:true});await tools.press_key({key:'n',modifiers:['command']});await tools.type_text({text:'PopkaWatch v6'});await tools.press_key({key:'return'});await tools.type_text({text:'one keyboard, no flicker'});await tools.tap_text({text:'Done'});await tools.tap_text({text:'Notes'});await tools.wait_for({text:'PopkaWatch v6'});return {proof:'PopkaWatch v6'};}",
+      "input": null
+    }
+  ],
+  "proof": "PopkaWatch v6",
+  "risk": "side_effect",
+  "verified_on": {
+    "date": "2026-11-30 19:31",
+    "model": "claude-sonnet-5-5"
+  },
+  "replays": 0
+}
