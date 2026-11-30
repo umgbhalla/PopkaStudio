@@ -6,7 +6,8 @@ Each task: (1) the host deletes what an earlier run of the same task left (only 
 (no model) that looks at the phone: the note's text, the memo's name, the reminder's row. A task passes only when the
 planner said done AND the host's check holds.
 
-  bench.py                    all tasks, appended to BENCH.md as one iteration
+  bench.py                    the eight core tasks (a-h), appended to BENCH.md as one iteration
+  bench.py --all              core + the stretch tier (i-n: apps with no skill in the prelude)
   bench.py a c g              some tasks
   bench.py --label "iter 3"   name the iteration
   bench.py --replay a         run a again WITHOUT --fresh (a saved flow replays with no model)
@@ -29,10 +30,13 @@ TASKS = {
         "task": "Go to the home screen, open Safari in a new tab, search the web for 'ESP32-S3 datasheet PSRAM size', open a result page, copy a sentence from that page, and paste it into a new note titled 'Bench A'.",
         "setup": "async () => ({notes: await cleanup.notes()})",
         "check": """async () => {
+          // Pasted, not retyped: the note's body is what the clipboard still holds, and it reads as a sentence.
+          const clip = (await clipboard.text()).replace(/\\s+/g, ' ').trim();
           await notes.open('Bench A');
           const n = await notes.read();
-          const body = n.text.split('\\n').slice(1).join(' ').trim();
-          return {pass: body.split(' ').length >= 6, detail: body.slice(0, 160)};
+          const body = n.text.split('\\n').slice(1).join(' ').replace(/\\s+/g, ' ').trim();
+          const sentence = body.split(' ').length >= 6 && /[a-z]{3,} [a-z]{2,}/.test(body);
+          return {pass: sentence && clip.length > 20 && body.includes(clip.slice(0, 60)), detail: (sentence ? '' : 'not a sentence: ') + (body.includes(clip.slice(0, 60)) ? 'pasted from the clipboard: ' : 'NOT the clipboard text: ') + body.slice(0, 110)};
         }""",
     },
     "b": {
@@ -41,7 +45,7 @@ TASKS = {
         "check": """async () => {
           await app.open('Voice Memos', {fresh: true});
           const list = await voiceMemos.list();
-          return {pass: list.some(n => /^Bench B/.test(n)), detail: list.slice(0, 3).join(' | ')};
+          return {pass: list.some(n => /^Bench B/.test(n)), detail: list.filter(n => /^Bench/.test(n)).join(' | ') || 'no Bench B in the list'};
         }""",
     },
     "c": {
@@ -104,7 +108,70 @@ TASKS = {
           return {pass: ok, detail: `ios:${/27\\.\\d/.test(n.text)} 84:${/\\b84\\b/.test(n.text)} temp:${/\\d+\\s*°/.test(n.text)} | ${row}`};
         }""",
     },
+    # ---- the stretch tier: apps with NO skill in the prelude (the planner has only blocks and verbs), longer chains
+    "i": {
+        "task": "In Calendar, create an event titled 'Bench I {token}' tomorrow from 3 pm to 4 pm, and confirm it shows in tomorrow's day.",
+        "setup": "async () => ({})",
+        "check": """async () => {
+          await app.open('Calendar', {fresh: true});
+          await tap({label: 'Search', role: 'button'});
+          await type('Bench I {token}'); await sleep(2);
+          const hit = (await find({label: /Bench I {token}/})).filter(b => b.role !== 'SearchField' && b.role !== 'TextField');
+          const row = hit.length ? hit[0].label : '';
+          return {pass: /15:00|3:00\\s*PM|3 PM/i.test(row + ' ' + (await screenText())), detail: row.slice(0, 120) || 'no such event'};
+        }""",
+    },
+    "j": {
+        "task": "In Maps, look up directions to 'Gateway of India, Mumbai' and read the travel time and distance of the first route, then write them into a new note titled 'Bench J'. Do not start navigation.",
+        "setup": "async () => ({notes: await cleanup.notes()})",
+        "check": """async () => {
+          await notes.open('Bench J');
+          const n = await notes.read();
+          return {pass: /\\d+\\s*(min|hr|hour)/i.test(n.text) && /\\d+(\\.\\d+)?\\s*(km|mi)/i.test(n.text), detail: n.text.replace(/\\n/g, ' / ').slice(0, 120)};
+        }""",
+    },
+    "k": {
+        "task": "In Safari open news.ycombinator.com, read the titles of the top three stories, write them as a numbered list into a new note titled 'Bench K', then take a screenshot of the page and add that screenshot to the same note.",
+        "setup": "async () => ({notes: await cleanup.notes()})",
+        "check": """async () => {
+          await notes.open('Bench K');
+          const n = await notes.read();
+          const lines = n.text.split('\\n').filter(l => /^\\s*[1-3][.)]\\s+\\S{3,}/.test(l));
+          return {pass: lines.length >= 3 && n.attachments >= 1, detail: `${lines.length} numbered lines, ${n.attachments} picture(s)`};
+        }""",
+    },
+    "l": {
+        "task": "In the Clock app's World Clock, read every city listed with its current time, and write them into a new note titled 'Bench L', one city per line. Do not add or remove cities.",
+        "setup": "async () => ({notes: await cleanup.notes()})",
+        "check": """async () => {
+          await notes.open('Bench L');
+          const n = await notes.read();
+          const lines = n.text.split('\\n').slice(1).filter(l => /\\d{1,2}[:.]\\d{2}/.test(l));
+          return {pass: lines.length >= 1, detail: `${lines.length} line(s) with a time`};
+        }""",
+    },
+    "m": {
+        "task": "Collect three numbers from three apps: how many items the Photos library holds, how many notes the Notes app's main list says it has, and the length of the newest recording in Voice Memos. Write them as three lines into a new note titled 'Bench M'.",
+        "setup": "async () => ({notes: await cleanup.notes()})",
+        "check": """async () => {
+          await notes.open('Bench M');
+          const n = await notes.read();
+          const body = n.text.split('\\n').slice(1).join(' / ');
+          return {pass: /1[12][,.]?\\d{3}/.test(body) && /\\b1\\d\\d\\b/.test(body) && /(second|minute|hour|\\d:\\d\\d)/i.test(body), detail: `photos:${/1[12][,.]?\\d{3}/.test(body)} notes:${/\\b1\\d\\d\\b/.test(body)} memo:${/(second|minute|hour|\\d:\\d\\d)/i.test(body)}`};
+        }""",
+    },
+    "n": {
+        "task": "In the Translate app, translate 'good morning, how are you?' from English to Spanish, and write the Spanish text into a new note titled 'Bench N'.",
+        "setup": "async () => ({notes: await cleanup.notes()})",
+        "check": """async () => {
+          await notes.open('Bench N');
+          const n = await notes.read();
+          return {pass: /buen(os)? d[ií]as?/i.test(n.text) && /c[oó]mo est[aá]s?/i.test(n.text), detail: n.text.replace(/\\n/g, ' / ').slice(0, 100)};
+        }""",
+    },
 }
+CORE = list("abcdefgh")
+TOKEN = time.strftime("%H%M")  # (a fresh name per run where the benchmark cannot delete what it made: Calendar)
 
 
 def spent():
@@ -127,11 +194,13 @@ async def host(code):
         await P.unlock_if_locked(ph, lambda s: None)
         rec, raw, err = await ph.run(code, host=True)
         ok, result, error, steps, screen = P.parse_run(raw)
+        if os.environ.get("BENCH_VERBOSE"):
+            print(rec, flush=True)
         return ok, result, error
 
 
 async def run_task(key, fresh=True):
-    t = TASKS[key]
+    t = {k: v.replace("{token}", TOKEN) for k, v in TASKS[key].items()}
     ok, result, error = await host(t["setup"])
     print(f"[{key}] setup: {result if ok else 'FAILED ' + str(error)[:200]}", flush=True)
     rec = await P.main(t["task"], fresh=fresh)
@@ -173,14 +242,16 @@ async def amain(argv):
     if "--label" in argv:
         i = argv.index("--label"); label = argv[i + 1]; argv = argv[:i] + argv[i + 2:]
     fresh = "--replay" not in argv
-    keys = [a for a in argv if a in TASKS] or list(TASKS)
+    keys = [a for a in argv if a in TASKS] or (list(TASKS) if "--all" in argv else CORE)
     rows = []
     for k in keys:
         if spent() > BUDGET_USD:
             print(f"budget reached (${spent():.2f}): stopping"); break
         try:
             rows.append(await run_task(k, fresh))
-        except (Exception, SystemExit) as e:  # one task's crash must not lose the rows before it
+        except BaseException as e:  # one task's crash must not lose the rows before it (anyio wraps SystemExit in a group)
+            if isinstance(e, KeyboardInterrupt):
+                raise
             print(f"[{k}] crashed: {e!r}", flush=True)
             rows.append({"task": k, "pass": False, "agent_said": False, "host_check": False, "detail": f"crashed: {e!r}"[:100], "path": "-", "model_calls": 0,
                          "programs": 0, "failed_programs": 0, "seconds": 0, "cost_usd": 0})

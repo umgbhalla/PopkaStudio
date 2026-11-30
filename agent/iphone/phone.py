@@ -39,11 +39,26 @@ class Phone:
 
     def __init__(self, mcp):
         self.mcp = mcp
+        self.lock = asyncio.Lock()
+        self.last = time.time()
 
     async def call(self, name, args):
-        res = await self.mcp.call_tool(name, args)
+        async with self.lock:
+            res = await self.mcp.call_tool(name, args)
+            self.last = time.time()
         texts = [c.text for c in res.content if c.type == "text"]
         return "\n".join(texts), bool(getattr(res, "isError", False))
+
+    async def keep_awake(self):
+        """While the model thinks (or the host waits) nothing touches the phone, and it locks after ~30 s of that.
+        An F13 key every 10 idle seconds is the user being there; inside a program the prelude does the same."""
+        while True:
+            await asyncio.sleep(2)
+            if time.time() - self.last > 10 and not self.lock.locked():
+                try:
+                    await self.call("press_key", {"key": "f13", "verify": False})
+                except Exception:  # noqa: BLE001  (a nudge that fails is not worth a run)
+                    pass
 
     async def read(self):
         """A raw read (Poki's fast path: accessibility only), for the host's own checks (lock screen)."""
@@ -75,11 +90,12 @@ SKILLS = HERE / "skills.js"
 
 
 def as_arrow(code):
-    """The model's program as one async arrow function (it may send a bare body or fenced code)."""
+    """The model's program as one async arrow function (it may send a bare body, fenced code, or `async()=>{}` with
+    no space: read as a body, that one ran nothing and returned null - iteration 1 lost two tasks to it)."""
     c = code.strip()
-    c = re.sub(r"^```[a-z]*\n|\n```$", "", c).strip()
-    if re.match(r"^(async\s+)?(\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>", c) or re.match(r"^async\s+function\b", c):
-        return c.rstrip(";")
+    c = re.sub(r"^```[a-z]*\n|\n```$", "", c).strip().rstrip(";").strip()
+    if re.match(r"^(async\b\s*)?(\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>", c) or re.match(r"^(async\s+)?function\b", c):
+        return c
     return "async () => {\n" + c + "\n}"
 
 
@@ -110,6 +126,8 @@ def receipt2(text):
     out = ["steps:"] + ["  " + s for s in steps[-80:]]
     if ok:
         out.append("returned: " + json.dumps(result, ensure_ascii=False)[:6000])
+        if result is None and not steps:
+            out.append("(the program made no device call and returned nothing: is it one async arrow function that awaits its steps and returns a value?)")
     else:
         out.append("FAILED: " + str(error)[:3000])
         if screen and "Screen now:" not in str(error):
@@ -322,40 +340,47 @@ async def main(task, fresh=False):
         await mcp.initialize()
         phone = Phone(mcp)
         await unlock_if_locked(phone, log)
-        path = "plan"
-        flow = json.loads(flow_path(task).read_text()) if flow_path(task).exists() and not fresh else None
-        claim, programs, hint = None, [], None
-        if flow:
-            path = "replay"
-            log(f"[replay] saved flow: {len(flow['programs'])} program(s), proof {flow['proof']!r}")
-            okay = True
-            for p in flow["programs"]:
-                rec, raw, err = await phone.run(p["code"], p.get("input"))
-                log("  " + rec.replace("\n", "\n  ")[:1500])
-                if not ok_run(raw):
-                    okay = False
-                    hint = f"A saved program for this task failed like this (repair it):\n{rec[-1500:]}\nThe saved program:\n{p['code']}"
-                    break
-            if okay and await proof_on_screen(phone, flow["proof"]):
-                flow["replays"] += 1
-                flow_path(task).write_text(json.dumps(flow, indent=2))
-                return finish(task, path, True, {"proof": flow["proof"], "summary": "replayed a saved flow"}, "proof on screen (no model)", meter, t0, lines)
-            log("[replay] failed: the planner repairs it")
-            path = "repair"
-        claim, programs, failures = await plan(phone, task, log, meter, hint)
-        if not claim or not claim.get("success"):
-            return finish(task, path, False, claim, "planner gave up", meter, t0, lines, programs)
-        if claim.get("proof") and await proof_on_screen(phone, claim.get("proof")):
-            how, ok = "proof on screen (no model)", True
-        else:
-            v = await verify_with_model(phone, task, claim, meter)
-            how, ok = f"model verifier: {v.get('evidence')}", bool(v.get("verified"))
-        # A flow is the ONE program that did the whole task (a run patched together from several is not replayable).
-        good = [p for p in programs if p["ok"]]
-        if ok and len(good) == 1 and claim.get("proof"):
-            p = save_flow(task, [{"code": good[0]["code"], "input": None}], claim.get("proof"), None, claim)
-            log(f"[flow] saved {p.name}: the program that did it ({len(good[0]['code'])} chars)")
-        return finish(task, path, ok, claim, how, meter, t0, lines, programs)
+        awake = asyncio.create_task(phone.keep_awake())
+        try:
+            return await run_task(phone, task, fresh, meter, t0, lines, log)
+        finally:
+            awake.cancel()
+
+
+async def run_task(phone, task, fresh, meter, t0, lines, log):
+    path = "plan"
+    flow = json.loads(flow_path(task).read_text()) if flow_path(task).exists() and not fresh else None
+    claim, programs, hint = None, [], None
+    if flow:
+        path = "replay"
+        log(f"[replay] saved flow: {len(flow['programs'])} program(s), proof {flow['proof']!r}")
+        okay = True
+        for p in flow["programs"]:
+            rec, raw, err = await phone.run(p["code"], p.get("input"))
+            log("  " + rec.replace("\n", "\n  ")[:1500])
+            if not ok_run(raw):
+                okay = False
+                hint = f"A saved program for this task failed like this (repair it):\n{rec[-1500:]}\nThe saved program:\n{p['code']}"
+                break
+        if okay and await proof_on_screen(phone, flow["proof"]):
+            flow["replays"] += 1
+            flow_path(task).write_text(json.dumps(flow, indent=2))
+            return finish(task, path, True, {"proof": flow["proof"], "summary": "replayed a saved flow"}, "proof on screen (no model)", meter, t0, lines)
+        log("[replay] failed: the planner repairs it")
+        path = "repair"
+    claim, programs, failures = await plan(phone, task, log, meter, hint)
+    if not claim or not claim.get("success"):
+        return finish(task, path, False, claim, "planner gave up", meter, t0, lines, programs)
+    if claim.get("proof") and await proof_on_screen(phone, claim.get("proof")):
+        how, ok = "proof on screen (no model)", True
+    else:
+        v = await verify_with_model(phone, task, claim, meter)
+        how, ok = f"model verifier: {v.get('evidence')}", bool(v.get("verified"))
+    # A flow is the ONE program that did the whole task (a run patched together from several is not replayable).
+    if ok and len(programs) == 1 and programs[0]["ok"] and claim.get("proof"):
+        p = save_flow(task, [{"code": programs[0]["code"], "input": None}], claim.get("proof"), None, claim)
+        log(f"[flow] saved {p.name}: the program that did it ({len(programs[0]['code'])} chars)")
+    return finish(task, path, ok, claim, how, meter, t0, lines, programs)
 
 
 def is_locked(r):
@@ -366,53 +391,66 @@ def is_locked(r):
     return "Enter Passcode" in labels or "Passcode" in " ".join(labels) or (blank and "Show Notifications" in labels)
 
 
-UDID = None
-
-
 async def device_locked(phone):
-    """Apple's own answer (devicectl lockState, ~0.6 s): passcodeRequired is true exactly while the phone is locked."""
-    global UDID
-    try:
-        if UDID is None:
-            text, _ = await phone.call("get_device_info", {})
-            UDID = json.loads(text).get("id") or ""
-        if UDID:
-            p = await asyncio.create_subprocess_exec("xcrun", "devicectl", "device", "info", "lockState", "--device", UDID,
-                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, cwd="/tmp")
-            out, _ = await asyncio.wait_for(p.communicate(), 8)
-            m = re.search(r"passcodeRequired:\s*(true|false)", out.decode())
-            if m:
-                return m.group(1) == "true"
-    except (OSError, ValueError, asyncio.TimeoutError):
-        pass
-    return is_locked(await phone.read())
+    """Locked, by what Poki itself can see. NOT devicectl: each `devicectl ... lockState` call opened a second
+    CoreDevice peer, which closed Poki's service connections (2026-11-30: reads stalled for minutes after each one).
+    A read that does not answer at all also means locked: the accessibility service goes quiet on a locked phone."""
+    r = await phone.read()
+    if r.get("error"):
+        return True
+    return is_locked(r)
 
 
 UNLOCK = """async () => {
-  // Wake to the keypad, read it ONCE, tap the digits from that one read (no step log: the digits stay off the record).
-  const keypad = async t => !!(await waitFor({label: 'Enter Passcode'}, {timeout: t, optional: true}))
-    || !!(await waitFor({label: /passcode/i}, {timeout: 0, optional: true}));
-  let snapNow = await read(true);
-  if (!query(snapNow, {label: /passcode/i}).length) {
-    await tools.press_button({button: 'home', verify: false}); touched();
-    if (!(await keypad(2.5))) {
-      await tools.swipe({from_x: S.W / 2, from_y: S.H - 14, to_x: S.W / 2, to_y: S.H * 0.3, duration_ms: 300, verify: false}); touched();
-      if (!(await keypad(3))) return {keypad: false};
+  // The keypad as {digit: {x, y}}: from the accessibility tree when it answers, else from the pixels. On a phone
+  // locked for a while the tree can go quiet, and OCR reads 'Enter Passcode' and 'Emergency' but not the digits, so
+  // the 3x4 grid is laid between those two anchors (measured on the 16 Pro: rows at 26/42/58/73 % of the way down).
+  // Each digit is tapped only on a keypad seen just before it (tapping all six from one read once hit home-screen
+  // icons when the phone unlocked part-way). No step log: the digits stay off the record.
+  const keypad = async () => {
+    try {
+      const d = await tools.list_elements({fast: true});
+      const els = d.elements || [];
+      if (els.some(e => /passcode/i.test(e.label || ''))) {
+        const m = {};
+        for (const e of els) if (/^[0-9]$/.test(e.label || '') && e.frame.y > S.H * 0.25) m[e.label] = {x: e.frame.x + e.frame.width / 2, y: e.frame.y + e.frame.height / 2};
+        const del = els.find(e => e.label === 'Delete' && e.role === 'Key');
+        if (Object.keys(m).length === 10) return {m, del: del ? {x: del.frame.x + del.frame.width / 2, y: del.frame.y + del.frame.height / 2} : null};
+      } else if (els.length) return null;
+    } catch (e) {}
+    const o = await tools.list_elements({source: 'ocr'});
+    const at = re => (o.elements || []).filter(e => re.test(String(e.label || ''))).map(e => ({x: e.frame.x + e.frame.width / 2, y: e.frame.y + e.frame.height / 2}))[0];
+    const top = at(/enter passcode/i), em = at(/emergency/i), right = at(/^(cancel|delete)$/i);
+    if (!top || !em) return null;
+    const xs = [em.x, right ? (em.x + right.x) / 2 : top.x, right ? right.x : 2 * top.x - em.x], span = em.y - top.y;
+    const ys = [0.264, 0.420, 0.575, 0.729].map(f => top.y + f * span);
+    const m = {};
+    for (let d = 1; d <= 9; d++) m[String(d)] = {x: xs[(d - 1) % 3], y: ys[Math.floor((d - 1) / 3)]};
+    m['0'] = {x: xs[1], y: ys[3]};
+    return {m, del: null};
+  };
+  let k = await keypad();
+  if (!k) {
+    await tools.press_button({button: 'home', verify: false}); await tools.wait({seconds: 1.2});
+    k = await keypad();
+    if (!k) {
+      await tools.swipe({from_x: S.W / 2, from_y: S.H - 14, to_x: S.W / 2, to_y: S.H * 0.3, duration_ms: 300, verify: false}); await tools.wait({seconds: 1.5});
+      k = await keypad();
+      if (!k) return {keypad: false};
     }
   }
-  // Every digit is tapped only on a keypad read just before it. (2026-11-30: tapping all six from one read hit
-  // home-screen icons when the phone unlocked part-way, and opened an app.)
+  // Digits left by an earlier, interrupted try are deleted first.
+  for (let i = 0; i < 8 && k && k.del; i++) { await tools.tap({x: k.del.x, y: k.del.y, verify: false}); await tools.wait({seconds: 0.3}); k = await keypad(); }
   let n = 0;
   for (const d of input.code) {
-    const snap = await read(true);
-    if (!query(snap, {label: /passcode/i}).length) break;
-    const l = query(snap, {label: d, exact: true}).filter(e => e.cy > S.H * 0.3);
-    if (!l.length) return {keypad: true, digit_missing: true};
-    await tools.tap({x: l[0].cx, y: l[0].cy, verify: false}); touched(); n++;
+    if (n) k = await keypad();
+    if (!k) break;
+    await tools.tap({x: k.m[d].x, y: k.m[d].y, verify: false}); n++;
+    await tools.wait({seconds: 0.25});
   }
-  await waitFor({label: /passcode/i}, {gone: true, timeout: 4, optional: true});
+  await tools.wait({seconds: 1.2});
   __log.length = 0;
-  return {keypad: true};
+  return {keypad: true, taps: n};
 }"""
 
 

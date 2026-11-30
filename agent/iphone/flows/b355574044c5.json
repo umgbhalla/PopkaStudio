@@ -1,0 +1,17 @@
+{
+  "task": "In Reminders, create a reminder 'Bench G' due tomorrow at 9 am, and confirm it shows in the list.",
+  "app": null,
+  "programs": [
+    {
+      "code": "async()=>{const r=await reminders.create('Bench G',{date:'tomorrow',time:'09:00'});const l=await reminders.list();return {r,l:l.filter(x=>/Bench G/.test(x))}}",
+      "input": null
+    }
+  ],
+  "proof": "Bench G",
+  "risk": "navigation",
+  "verified_on": {
+    "date": "2026-11-30 20:43",
+    "model": "claude-sonnet-5-5"
+  },
+  "replays": 0
+}

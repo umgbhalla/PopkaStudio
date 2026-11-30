@@ -1,0 +1,17 @@
+{
+  "task": "Open Voice Memos, record for 5 seconds, stop, rename the recording 'Bench B', and confirm it is in the list.",
+  "app": null,
+  "programs": [
+    {
+      "code": "async () => {\n  await voiceMemos.record(5, 'Bench B');\n  const list = await voiceMemos.list();\n  if (!list.some(n => n.startsWith('Bench B'))) throw new Error(list.join('|'));\n  return list.slice(0,3);\n}",
+      "input": null
+    }
+  ],
+  "proof": "Bench B",
+  "risk": "navigation",
+  "verified_on": {
+    "date": "2026-11-30 20:34",
+    "model": "claude-sonnet-5-5"
+  },
+  "replays": 0
+}

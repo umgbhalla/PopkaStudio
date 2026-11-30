@@ -1,5 +1,5 @@
 diff --git a/native/bridge/src/main.rs b/native/bridge/src/main.rs
-index 69dd43f..50de774 100644
+index 69dd43f..4b9690d 100644
 --- a/native/bridge/src/main.rs
 +++ b/native/bridge/src/main.rs
 @@ -124,6 +124,21 @@ struct InputMedia {
@@ -133,6 +133,16 @@ index 69dd43f..50de774 100644
              }
          }
          Ok(json!({"sent":true,"screen_change_verified":false}))
+@@ -1011,6 +1030,9 @@ fn key_usage(name: &str) -> Result<u64> {
+     Ok(match name.as_str() {
+         "return" | "enter" => 0x28,
+         "escape" | "esc" => 0x29,
++        // (PopkaStudio patch) F13 does nothing in any app but counts as the user touching the phone: the keep-awake
++        // nudge (reads and launches do not reset the auto-lock timer).
++        "f13" => 0x68,
+         "backspace" | "delete" => 0x2a,
+         "tab" => 0x2b,
+         "space" => 0x2c,
 diff --git a/native/bridge/src/remote.rs b/native/bridge/src/remote.rs
 index 96ba7df..8e756e5 100644
 --- a/native/bridge/src/remote.rs
@@ -192,10 +202,18 @@ index 96ba7df..8e756e5 100644
          drop(display_phone);
          let (mut connection, mut wire) = tunnel();
 diff --git a/src/data/tools.json b/src/data/tools.json
-index 1f97f94..7078260 100644
+index 1f97f94..3b4ce10 100644
 --- a/src/data/tools.json
 +++ b/src/data/tools.json
-@@ -1412,12 +1412,12 @@
+@@ -708,6 +708,7 @@
+               "e",
+               "end",
+               "escape",
++                "f13",
+               "f",
+               "forward_delete",
+               "g",
+@@ -1412,12 +1413,12 @@
            "timeout_seconds": {
              "type": "number",
              "minimum": 0,
@@ -211,7 +229,7 @@ index 1f97f94..7078260 100644
          },
          "required": [
 diff --git a/src/device.mjs b/src/device.mjs
-index 2444b9a..5e88955 100644
+index 2444b9a..b2669f3 100644
 --- a/src/device.mjs
 +++ b/src/device.mjs
 @@ -31,6 +31,12 @@ const platformTools = new Set(['start_simulator', 'shut_down_simulator', 'start_
@@ -235,7 +253,22 @@ index 2444b9a..5e88955 100644
        return this.frame;
      } finally { await unlink(path).catch(() => {}); }
    }
-@@ -379,6 +386,9 @@ export class Devices {
+@@ -290,9 +297,12 @@ export class Devices {
+     const file = join(stateDir, 'frames', `${randomUUID()}-ocr.png`);
+     const binary = join(root, 'build/ocr');
+     try {
+-      await writeFile(file, frame.data, { mode: 0o600 });
++      // (PopkaStudio patch) POKI_OCR_FULL_RES: recognise the screenshot at its own pixels (3x on a phone), not the
++      // point-sized copy, and scale the boxes back to points. Small print (a PDF page, a table) reads at 3x and is noise at 1x.
++      const full = process.env.POKI_OCR_FULL_RES === '1' && frame.original && frame.scale > 1, k = full ? frame.scale : 1;
++      await writeFile(file, full ? frame.original : frame.data, { mode: 0o600 });
+       const { stdout } = await this.run(binary, [file]);
+-      return JSON.parse(stdout).map(e => ({ ...e, label: e.text, type: 'StaticText', frame: { x:e.x,y:e.y,width:e.width,height:e.height } }));
++      return JSON.parse(stdout).map(e => ({ ...e, x: e.x / k, y: e.y / k, width: e.width / k, height: e.height / k, label: e.text, type: 'StaticText', frame: { x:e.x/k,y:e.y/k,width:e.width/k,height:e.height/k } }));
+     } catch (error) {
+       // A caller's deadline is not a broken recognizer; it must not be remembered as one.
+       if (stopped(error)) throw error;
+@@ -379,6 +389,9 @@ export class Devices {
      // A batch may retain only a viewport that was captured or validated
      // during THIS batch, not one inherited from a previous AX-only action.
      if (this.inBatch && this.batchViewportVerified && this.size?.device === target.id) return this.size;
@@ -245,7 +278,7 @@ index 2444b9a..5e88955 100644
      const result = await this.viewport();
      if (this.inBatch) this.batchViewportVerified = true;
      return result;
-@@ -588,7 +598,13 @@ export class Devices {
+@@ -588,7 +601,13 @@ export class Devices {
            const data = extension === '.png' ? frame.original : await sharp(frame.original).jpeg({quality:95}).toBuffer();
            await writeFile(path,data,{flag:args.overwrite?'w':'wx',mode:0o600}); return text({path,bytes:data.length});
          }

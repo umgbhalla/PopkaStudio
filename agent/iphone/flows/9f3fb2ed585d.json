@@ -1,0 +1,17 @@
+{
+  "task": "In Photos, search for 'cat' (or any pet or animal the library has), copy the first result, and paste it into a new note titled 'Bench D'.",
+  "app": null,
+  "programs": [
+    {
+      "code": "async () => {\n  const r = await photos.search('cat');\n  if (!r.results) throw new Error('no cat');\n  await photos.openResult(0);\n  await photos.copy();\n  await notes.create('Bench D', '', {paste: true});\n  const n = await notes.read();\n  return {proof: 'Bench D', att: n.attachments};\n}",
+      "input": null
+    }
+  ],
+  "proof": "Bench D",
+  "risk": "navigation",
+  "verified_on": {
+    "date": "2026-11-30 20:36",
+    "model": "claude-sonnet-5-5"
+  },
+  "replays": 0
+}

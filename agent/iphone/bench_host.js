@@ -1,6 +1,6 @@
 // bench_host.js - appended to the prelude ONLY for bench.py's own setup and checks (never shown to the model).
 // It deletes, and only ever items whose names start with "Bench " or "Probe" (the ones this benchmark made).
-const OURS = /^(Bench [A-H]\b|Bench H|Probe)/;
+const OURS = /^(Bench [A-N]\b|Probe)/;
 const cleanup = {
   async notes() {
     let n = 0;

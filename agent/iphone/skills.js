@@ -14,7 +14,7 @@
 const __log = [];
 const __t0 = Date.now();
 const note = s => { __log.push(`${((Date.now() - __t0) / 1000).toFixed(1)}s ${s}`); };
-const S = { snap: null, dirty: true, lastInput: 0, W: 402, H: 874, reads: 0, inputs: 0, opened: new Set(), want: null, lastTapTop: false, hijacked: false, guarding: false };
+const S = { snap: null, dirty: true, lastInput: 0, lastActive: 0, W: 402, H: 874, reads: 0, inputs: 0, opened: new Set(), want: null, lastTapTop: false, hijacked: false, guarding: false };
 // Apps a stray tap must never act in. (2026-11-30: a WhatsApp banner slid under a tap on Voice Memos' Cancel and the
 // tap opened a group chat. Nothing was typed, but the next verb would have typed into it.)
 const SENSITIVE = /whatsapp|messages|mail|telegram|signal|slack|instagram|messenger|phone|facetime|wallet|pay|bank|discord|teams|outlook|linkedin|snapchat|twitter|threads|contacts/i;
@@ -62,9 +62,18 @@ function inRegion(e, name) {
   }
 }
 
+// The phone locks itself after ~30 s without a touch or a key; reads, launches and waits do not count, and a locked
+// screen stops answering reads. (2026-11-30: two benchmark tasks died exactly there.) F13 does nothing in any app but
+// counts as the user being there, so one is pressed whenever 8 s have passed without an input.
+async function nudge() {
+  if (Date.now() - S.lastActive < 8000) return;
+  S.lastActive = Date.now();
+  try { await tools.press_key({ key: 'f13', verify: false }); } catch (e) {}
+}
 // One accessibility read (Poki's fast path: no screenshot, ~1 s). After an input the read waits out the settle.
 async function read(force) {
   if (!force && !S.dirty && S.snap && Date.now() - S.snap.at < 2500) return S.snap;
+  await nudge();
   const since = Date.now() - S.lastInput;
   if (since < 350) await tools.wait({ seconds: (350 - since) / 1000 });
   let d = null, lastErr;
@@ -238,7 +247,11 @@ function miss(snap, sel, what) {
 
 // ------------------------------------------------------------------ 2. verbs --------------------------------------------
 
-async function sleep(seconds) { await tools.wait({ seconds: Math.max(0.05, Math.min(30, seconds)) }); }
+async function sleep(seconds) {
+  // Long waits are cut into pieces with a nudge between them, so the phone does not lock while a program waits.
+  let left = Math.max(0.05, Math.min(600, seconds));
+  while (left > 0) { const step = Math.min(left, 6); await tools.wait({ seconds: step }); left -= step; if (left > 0) await nudge(); }
+}
 // Wait for a block (default 6 s): every verb goes through here, so a program needs no sleeps between steps.
 async function waitFor(sel, opts) {
   const o = typeof opts === 'number' ? { timeout: opts } : (opts || {});
@@ -270,7 +283,7 @@ async function waitAny(sels, timeout) {
     await sleep(0.25);
   }
 }
-function touched(keysOnly) { S.dirty = true; S.lastInput = Date.now(); S.inputs++; if (!keysOnly) S.unguarded = true; }
+function touched(keysOnly) { S.dirty = true; S.lastInput = Date.now(); S.lastActive = Date.now(); S.inputs++; if (!keysOnly) S.unguarded = true; }
 async function tapAt(e, why) {
   const x = Math.max(1, Math.min(S.W - 2, e.cx)), y = Math.max(1, Math.min(S.H - 2, e.cy));
   await tools.tap({ x, y, verify: false });
@@ -670,63 +683,94 @@ const safari = {
     return { visible: titles, count: count ? Number(count) : null };
   },
   // The readable text of the page: {pages: n} reads n screens (scrolling down). Links and headings included.
+  // A PDF or an image page has no text in the tree: its screens are read from the pixels (OCR at full resolution).
   async readPage(opts) {
     const o = opts || {};
     const seen = new Set(), out = [];
+    let ocr = false;
     for (let p = 0; p < (o.pages || 1); p++) {
-      const snap = await read(true);
-      for (const e of snap.els) {
-        if (!['StaticText', 'Link', 'Heading', 'Other', 'TextView'].includes(e.role)) continue;
-        if (e.cy > S.H - 100 && !snap.keyboard) continue;
-        const t = clean(textOf(e)).replace(/\[Highlight (start|end)\]/g, '').replace(/\s+/g, ' ').trim();
-        if (t.length < 2 || seen.has(t)) continue;
-        seen.add(t); out.push(t);
+      if (!ocr) {
+        const snap = await read(true);
+        for (const e of snap.els) {
+          if (!['StaticText', 'Link', 'Heading', 'Other', 'TextView'].includes(e.role)) continue;
+          if (e.cy > S.H - 100 && !snap.keyboard) continue;
+          const t = clean(textOf(e)).replace(/\[Highlight (start|end)\]/g, '').replace(/\s+/g, ' ').trim();
+          if (t.length < 2 || seen.has(t)) continue;
+          seen.add(t); out.push(t);
+        }
+        if (p === 0 && out.join(' ').length < 200) { ocr = true; out.length = 0; }
       }
-      // A PDF or an image page has no text in the tree: read this screen's pixels instead.
-      if (p === 0 && out.join(' ').length < 200) o.ocr = true;
-      if (o.ocr) { const t = (await ocrText()).split('\n').filter(l => !seen.has(l)); t.forEach(l => seen.add(l)); if (p === 0) out.length = 0; out.push(t.join(' ')); }
+      if (ocr) {
+        // OCR gives wrapped lines: a paragraph is its lines joined, so a sentence that wraps is whole again.
+        const lines = (await ocrText()).split('\n').filter(l => !seen.has(l) && !/^\d{1,2}:\d{2}$/.test(l));
+        lines.forEach(l => seen.add(l));
+        out.push(lines.join(' '));
+      }
       if (p < (o.pages || 1) - 1) { await tools.scroll({ direction: 'down', verify: false }); touched(); await sleep(0.7); }
     }
+    S.pageByOcr = ocr;
     return out.join('\n');
   },
-  // Sentences on the page (one screen, or opts.pages) that match a pattern: full sentences only, longest first.
+  // Sentences on the page (one screen, or opts.pages) that match a pattern, longest first: whole sentences only
+  // (capital first, full stop last, 7+ words). [] when the page has none: open another result.
   async sentences(pattern, opts) {
     const text = await safari.readPage(opts);
     const re = pattern instanceof RegExp ? pattern : new RegExp(str(pattern).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-    const all = text.split('\n').flatMap(l => l.split(/(?<=[.!?])\s+/)).map(s => s.trim()).filter(s => s.split(' ').length >= 6 && re.test(s));
-    return all.sort((a, b) => b.length - a.length);
+    const wordy = x => (x.match(/[A-Za-z]{2,}/g) || []).length >= 6 && (x.match(/[A-Za-z ,]/g) || []).length / x.length > 0.8;
+    const whole = [...new Set(text.split('\n').flatMap(l => l.split(/(?<=[.!?])\s+(?=[A-Z"'(])/)).map(x => x.trim())
+      .filter(x => x.split(' ').length >= 7 && x.length <= 400 && /^[A-Z"'(]/.test(x) && /[.!?]$/.test(x) && wordy(x)))];
+    const hit = whole.filter(x => re.test(x)).sort((a, b) => b.length - a.length);
+    note(`sentences: ${hit.length} match ${re}, ${whole.length} on the page${S.pageByOcr ? ' (OCR)' : ''}`);
+    // orAny: when none matches, the page's other sentences (the task may only need "a sentence from this page").
+    return hit.length || !(opts && opts.orAny) ? hit : whole.sort((a, b) => b.length - a.length);
   },
-  // Open the n-th organic result of a search page (skips ads, the search engine's own chrome and "People also ask").
-  // A result that turns out to be a PDF or an empty page (no readable text) is left and the next one is tried.
-  async openResult(n) {
-    const tried = [];
-    for (let k = n || 0; k < (n || 0) + 4; k++) {
-      let snap = await read(true), links = [];
-      for (let page = 0; page < 3; page++) {
-        const all = snap.els.filter(e => e.role === 'Link' && e.cy > 150 && e.cy < S.H - 110 && e.label.length > 8
-          && !/^(AI Mode|All|Images|Videos|Shopping|Forums|News|Maps|More|Go to Google|Notifications|PDF|https?:|Sign in|Feedback)/i.test(e.label));
-        // A result's title is a level-3 heading link; other links are chips, sitelinks and related searches.
-        const titles = all.filter(e => e.value === '3' && !tried.includes(e.label));
-        links = titles.length || page < 2 ? titles : all.filter(e => !tried.includes(e.label));
-        if (links.length || page === 2) break;
-        await tools.scroll({ direction: 'down', verify: false }); touched(); await sleep(0.7); snap = await read(true);
+  // The results on the search page that is open: [{title, site, pdf}] in page order (reads `pages` screens, default 4).
+  // A result's title is a level-3 heading link; "PDF" above it marks a file, which has no readable text.
+  async results(opts) {
+    const o = opts || {}, out = [], seen = new Set();
+    for (let p = 0; p < (o.pages || 4); p++) {
+      const snap = await read(true);
+      for (const e of snap.els) {
+        if (e.role !== 'Link' || e.value !== '3' || seen.has(e.label)) continue;
+        const above = snap.els.filter(x => x.cy < e.cy && e.cy - x.cy < 75 && Math.abs(x.cy - e.cy) > 4);
+        seen.add(e.label);
+        out.push({ title: e.label, pdf: above.some(x => x.role === 'Link' && x.label === 'PDF') || /\bpdf\b/i.test(e.label),
+          site: (above.filter(x => x.role === 'Link' && /^https?:/.test(x.label)).map(x => x.label.replace(/^https?:\/\//, ''))[0] || '') });
       }
-      links = links.filter(e => !tried.includes(e.label));
-      if (!links.length) break;
-      const e = links[0];
-      tried.push(e.label);
-      await tapAt(e);
-      await sleep(1.5);
-      await safari.loaded();
-      const body = (await read()).els.filter(x => ['StaticText', 'Link', 'Heading'].includes(x.role)).map(textOf).join(' ');
-      const url = await safari.url();
-      // (a related-search chip leaves the address bar holding a query, not a site)
-      if (/\s/.test(url) || !/\./.test(url)) { note(`"${e.label.slice(0, 40)}" was another search, not a result: next one`); continue; }
-      if (body.length >= 300) { note(`safari result: "${e.label.slice(0, 50)}" at ${url}`); return { url, result: e.label }; }
-      note(`safari result "${e.label.slice(0, 40)}" has no readable text (a PDF?): back, next one`);
-      await tap({ label: 'Back', role: 'button', region: 'bottom' }); await sleep(1.2); await safari.loaded(8);
+      if (p < (o.pages || 4) - 1) { await tools.scroll({ direction: 'down', verify: false }); touched(); await sleep(0.7); }
     }
-    throw new Error(`no readable result page among: ${tried.join(' | ')}`);
+    for (let p = 1; p < (o.pages || 4); p++) { await tools.scroll({ direction: 'up', verify: false }); touched(); await sleep(0.4); }
+    note(`safari results: ${out.length} (${out.filter(r => r.pdf).length} PDFs)`);
+    return out;
+  },
+  // Open a result: n-th readable one (PDFs skipped), or by title (a string/RegExp). A page with no readable text
+  // is left again and the next result is tried. Returns {url, result}.
+  async openResult(which) {
+    const list = await safari.results();
+    const byTitle = typeof which === 'string' || which instanceof RegExp;
+    // Web pages first, PDFs after them (a PDF is read by OCR: slower, and its sentences can carry a wrong letter).
+    let cands = byTitle ? list.filter(r => tier(r.title, which) >= 0) : [...list.filter(r => !r.pdf), ...list.filter(r => r.pdf)].slice(which || 0);
+    if (!cands.length) throw new Error(`no result ${byTitle ? 'titled ' + selText(which) : 'left'} among: ${list.map(r => r.title + (r.pdf ? ' [PDF]' : '')).join(' | ')}`);
+    const tried = [];
+    for (const r of cands.slice(0, 4)) {
+      const e = await scrollTo({ role: 'link', label: r.title, exact: true }, { max: 6, optional: true, strict: false });
+      if (!e) continue;
+      tried.push(r.title);
+      await tapAt(e);
+      await sleep(r.pdf ? 3.5 : 1.5);
+      await safari.loaded();
+      const url = await safari.url();
+      let body = (await read()).els.filter(x => ['StaticText', 'Link', 'Heading'].includes(x.role)).map(textOf).join(' ');
+      let how = '';
+      if (body.length < 300) { body = await ocrText(); how = ' (a PDF: its text is read by OCR)'; }
+      if (body.length >= 300 && /\./.test(url) && !/\s/.test(url)) { note(`safari result: "${r.title.slice(0, 50)}" at ${url}${how}`); return { url, result: r.title, pdf: !!how }; }
+      note(`safari result "${r.title.slice(0, 40)}" has no readable text: leaving it, next one`);
+      // (a result can open in the same tab or in a new one whose Back is disabled)
+      const back = await waitFor({ label: 'Back', role: 'button', region: 'bottom' }, { timeout: 2, optional: true });
+      if (back && back.enabled) await tapAt(back); else await key('cmd+w');
+      await sleep(1.2); await safari.loaded(8);
+    }
+    throw new Error(`no readable result page among: ${tried.join(' | ')}. All results: ${list.map(r => r.title + (r.pdf ? ' [PDF]' : '')).join(' | ')}`);
   },
   async back() { await app.open('Safari'); await tap({ label: 'Back', role: 'button', region: 'bottom' }); await safari.loaded(8); },
 };

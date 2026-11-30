@@ -66,8 +66,11 @@ clipboard.set(text)  clipboard.text() -> string  clipboard.get() -> {text, conta
 alerts.handle(button?)           press a system alert / permission button (Allow, OK, Continue, Not Now ...) if one is up
 sheet.choose(label)  sheet.dismiss()        menu.longPressChoose(target, item)   menu.moreChoose(item)
 safari.open(urlOrQuery, {newTab}) -> {url, title}   new tab by default; waits for the page; title is the page's own
-safari.search(query)             results page in a new tab          safari.openResult(n) -> {url, result}  (skips PDFs)
-safari.readPage({pages}) -> text of the page (n screens)            safari.sentences(/regex/, {pages}) -> [sentence]
+safari.search(query)             results page in a new tab          safari.results() -> [{title, site, pdf}]
+safari.openResult(n | 'title' | /regex/) -> {url, result, pdf}   the n-th readable result (web pages before PDFs)
+safari.readPage({pages}) -> text of the page (n screens; a PDF's screens are read by OCR)
+safari.sentences(/regex/, {pages, orAny}) -> [sentence]   whole sentences of the page's own text that match,
+                                 longest first; orAny:true falls back to the page's other sentences; [] = none
 safari.title() -> page title     safari.url()      safari.tabs() -> {visible: [titles], count}
 safari.newTab()  safari.closeTab()  safari.back()
 notes.create(title, body?, {paste}) -> {title, text}   a NEW note: first line = title, then body lines; paste:true also
@@ -103,8 +106,8 @@ async () => {
   await device.home();
   await safari.search('ESP32-S3 datasheet PSRAM size');
   const page = await safari.openResult(0);
-  const s = await safari.sentences(/PSRAM|flash/i, {pages: 3});
-  if (!s.length) throw new Error('no sentence about PSRAM on ' + page.url + ': ' + (await safari.readPage()).slice(0, 300));
+  const s = await safari.sentences(/PSRAM|flash/i, {pages: 3, orAny: true});   // orAny: else any whole sentence
+  if (!s.length) throw new Error('no sentence on ' + page.url + ': ' + (await safari.readPage()).slice(0, 300));
   await clipboard.set(s[0]);                       // "copy"
   await notes.create('PSRAM', '', {paste: true});  // new note, title, then Cmd-V
   return {proof: 'PSRAM', answer: {sentence: s[0], from: page.url}};
@@ -215,7 +218,10 @@ async () => {
 - Lost (wrong app, unknown screen): device.home(), then app.open(...) again; state you saved in variables is kept
   only inside one program, so read back anything you need again.
 - Text that rows do not show (PDF, picture, video, canvas): ocrText(), or the screenshot tool.
-- A search result that is a PDF or an empty page: safari.openResult(n) already skips them; try the next n.
+- A page that gives no sentences: loosen the pattern (/./), read more screens ({pages: 5}), or safari.back() and
+  openResult(n + 1).
+- "Copy X and paste it" means the pasted text is X itself, taken from the screen (clipboard.set(the text you read),
+  or select + Copy), then pasted. Never substitute words of your own or OCR noise for it.
 - If a skill fails twice, do the same thing with the plain verbs from the rows you were shown.
 - The phone tells you if another app (a notification) jumped in front; the host goes back by itself. Never act in
   an app the task did not ask for.
