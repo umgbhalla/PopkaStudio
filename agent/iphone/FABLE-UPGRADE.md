@@ -83,10 +83,12 @@ Before this session the measured task was "make a note": 4-7 model calls, 60-110
   `async()=>` wrapper, the auto-lock, then Weather's animated screen never answering a read. The OCR fallback for reads
   was written after the last try and has not run on the phone.
 - **Iteration 2's notes tasks (a c d e f) are unconfirmed by the host.** The agent's own proof held, the checker was
-  wrong, and the phone left USB before `bench.py --check a c d e f` could run.
-- **The iPhone dropped off USB at about 21:35** during task h (not visible to macOS at all). Nothing after that ran on
-  the phone: the OCR read fallback, the role-free rows, the stretch tier (i-n) and a flow replay of the new tasks are
-  written and tested only against the fake phone (`node test_skills.mjs`, 18 tests).
+  wrong, and the phone left USB before the fixed checks could run.
+- **The iPhone dropped off USB at about 21:35** during task h: the Mac went to battery with nothing on its USB bus
+  (the watch board vanished at the same moment), so the laptop was unplugged from its hub. I waited 30 minutes; it did
+  not come back. Nothing after 21:35 ran on the phone: the OCR read fallback, the role-free rows, the stretch tier
+  (i-n) and a flow replay of the new tasks are written, and tested only against the fake phone
+  (`node test_skills.mjs`, 18 tests pass). `./resume.sh` runs exactly what is owed.
 - Not run on the phone at all: `spotlight.open`, `menu.longPressChoose`, `notes.append`, `photos.share`,
   `safari.back`, worked programs 10 and 12 of the prompt.
 - A PDF's "copied sentence" is OCR of the page: faithful to a letter or two, and it can glue two sentences.
@@ -98,8 +100,8 @@ Before this session the measured task was "make a note": 4-7 model calls, 60-110
 
 ## Next
 
-1. Replug the phone, then: `./pokid.sh`, `bench.py --check a c d e f`, `bench.py h`, `bench.py --all` (stretch tier),
-   `bench.py --replay e` (a saved flow, no model).
+1. Replug the phone, unlock it once, run `./resume.sh`: the five unread checks, task h, a clean iteration 3, two flow
+   replays, the stretch tier. Budget used so far: $0.24 of the $20 (23 Sonnet runs).
 2. Reads at 0.5 s: one held accessibility subscription instead of a new one per read (ipb's batched read).
 3. Skills for Calendar, Maps, Clock, Files, Mail-as-draft; custom date/time in Reminders.
 4. Policy from the design doc: side-effect steps wait for a spoken yes on the watch.

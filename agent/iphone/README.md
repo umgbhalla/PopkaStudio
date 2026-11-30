@@ -29,6 +29,8 @@ benchmark's table per iteration: BENCH.md.
     .venv/bin/python phone.py "make a note titled Hi saying hello from the watch"
     .venv/bin/python phone.py --fresh "..."     # ignore a saved flow
     .venv/bin/python bench.py                   # the eight benchmark tasks -> BENCH.md
+    node test_skills.mjs                        # the selector engine and the guards against a fake phone (no device)
+    ./resume.sh                                 # what was owed when the phone left USB on 2026-11-30
     .venv/bin/python pk.py rows                 # the screen as the planner sees it
     .venv/bin/python pk.py js prog.js           # a program with the prelude, no model (how skills are developed)
 
@@ -38,6 +40,7 @@ benchmark's table per iteration: BENCH.md.
 - `prompt.py`: the planner's briefing: blocks, verbs, skills, worked programs, recovery playbook, rules.
 - `skills.js`: the prelude (selectors, verbs, app skills, the notification guard).
 - `bench.py`, `bench_host.js`: the benchmark and its own no-model checks and cleanup. `BENCH.md`: results.
+- `test_skills.mjs`: 18 offline tests of selectors and guards on a fake phone.
 - `pk.py`: shell probe. `pokid.sh`: daemon start. `patches/poki.patch`: our changes to Poki (apply in its clone,
   `./bin/build-native`, restart).
 - `flows/`: saved programs. `runs/` (gitignored): every run's record with its log, tokens and cost.

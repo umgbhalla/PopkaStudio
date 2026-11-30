@@ -52,6 +52,7 @@ What this iteration found (all three were the harness, not the planner):
 The five "host check broken" rows are not counted as passes. The bug was the checker's (and the cleanup's): it looked
 for the note's row with role StaticText, and the same row read as `Other` in this session (roles flip between reads; in
 iteration 1 it read as StaticText). Fixed: rows are found by their text. The notes are still on the phone, so
-`bench.py --check a c d e f` settles these rows without another agent run.
+`bench.py --check c d e f` settles those rows without another agent run (a's check compares the note with the
+clipboard, which c and d overwrote: it needs a fresh run). `./resume.sh` does both.
 Also fixed after this iteration: a read asks the tree for 6 s twice and then reads the screen from its pixels (OCR), so
 an app like Weather cannot blind a program; `test_skills.mjs` runs the selector engine and the guards against a fake phone.
