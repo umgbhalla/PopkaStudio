@@ -36,7 +36,7 @@ benchmark's table per iteration: BENCH.md.
 
 ## Files
 
-- `phone.py`: router, planner loop, proof check, flows, host-side unlock (lock state from `devicectl`).
+- `phone.py`: router, planner loop, proof check, flows, host-side unlock and keep-awake (the lock is read through Poki, never `devicectl`).
 - `prompt.py`: the planner's briefing: blocks, verbs, skills, worked programs, recovery playbook, rules.
 - `skills.js`: the prelude (selectors, verbs, app skills, the notification guard).
 - `bench.py`, `bench_host.js`: the benchmark and its own no-model checks and cleanup. `BENCH.md`: results.
