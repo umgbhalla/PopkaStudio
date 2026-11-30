@@ -8,6 +8,12 @@ __pycache__/
 # Your projects and your Wi-Fi password — they stay on your computer, never in git
 /projects/
 studio/secrets/
+# API keys (Anthropic inference; the worker keeps its own copy as a wrangler secret)
+.env
+.env.*
+!.env.example
+.dev.vars
+
 wifi_net.h
 # Copies of the firmware that was on your boards (Save its firmware) — yours only
 studio/backups/
