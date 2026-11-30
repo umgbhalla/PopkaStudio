@@ -30,7 +30,6 @@ benchmark's table per iteration: BENCH.md.
     .venv/bin/python phone.py --fresh "..."     # ignore a saved flow
     .venv/bin/python bench.py                   # the eight benchmark tasks -> BENCH.md
     node test_skills.mjs                        # the selector engine and the guards against a fake phone (no device)
-    ./resume.sh                                 # what was owed when the phone left USB on 2026-11-30
     .venv/bin/python pk.py rows                 # the screen as the planner sees it
     .venv/bin/python pk.py js prog.js           # a program with the prelude, no model (how skills are developed)
 

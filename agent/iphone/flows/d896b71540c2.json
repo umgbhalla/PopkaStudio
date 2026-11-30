@@ -3,14 +3,14 @@
   "app": null,
   "programs": [
     {
-      "code": "async () => {\n  const a = await safari.open('wikipedia.org');\n  const b = await safari.open('apple.com');\n  await safari.closeTab();\n  await notes.create('Bench F', `1: ${a.title}\\n2: ${b.title}`);\n  return {proof:'Bench F', answer:{a:a.title,b:b.title}};\n}",
+      "code": "async () => {\n  const a = await safari.open('wikipedia.org');\n  const b = await safari.open('apple.com');\n  await safari.closeTab();\n  await notes.create('Bench F', `1: ${a.title}\\n2: ${b.title}`);\n  return {proof: 'Bench F', answer: {a: a.title, b: b.title}};\n}",
       "input": null
     }
   ],
   "proof": "Bench F",
   "risk": "navigation",
   "verified_on": {
-    "date": "2026-11-30 21:33",
+    "date": "2026-11-30 23:27",
     "model": "claude-sonnet-5-5"
   },
   "replays": 0

@@ -137,8 +137,10 @@ TASKS = {
         "check": """async () => {
           await notes.open('Bench K');
           const n = await notes.read();
-          const lines = n.text.split('\\n').filter(l => /^\\s*[1-3][.)]\\s+\\S{3,}/.test(l));
-          return {pass: lines.length >= 3 && n.attachments >= 1, detail: `${lines.length} numbered lines, ${n.attachments} picture(s)`};
+          // Notes turns a typed "1. " into a real numbered list and drops the marker from the text (the first run of
+          // this check counted 0 numbered lines on a correct note): count the title lines themselves.
+          const lines = n.text.split('\\n').slice(1).map(l => l.replace(/^\\s*[1-3][.)]\\s+/, '').trim()).filter(l => l.length > 12 && !/\\uFFFC/.test(l));
+          return {pass: lines.length >= 3 && n.attachments >= 1, detail: `${lines.length} title lines, ${n.attachments} picture(s)`};
         }""",
     },
     "l": {
@@ -255,7 +257,18 @@ async def amain(argv):
         if spent() > BUDGET_USD:
             print(f"budget reached (${spent():.2f}): stopping"); break
         try:
-            rows.append(await run_task(k, fresh))
+            try:
+                rows.append(await run_task(k, fresh))
+            except BaseException as first:  # (anyio wraps SystemExit in a group)
+                if isinstance(first, KeyboardInterrupt):
+                    raise
+                # Poki's reads sometimes stop answering for good (seen after Weather, and after a replug): the host
+                # then cannot even tell locked from unlocked. A fresh daemon answers again, so the task gets one more go.
+                print(f"[{k}] crashed once ({str(first)[:80]}): restarting Poki, one more try", flush=True)
+                import subprocess
+                subprocess.run([str(HERE / "pokid.sh")], capture_output=True)
+                await asyncio.sleep(6)
+                rows.append(await run_task(k, fresh))
         except BaseException as e:  # one task's crash must not lose the rows before it (anyio wraps SystemExit in a group)
             if isinstance(e, KeyboardInterrupt):
                 raise

@@ -604,6 +604,14 @@ const notes = {
     }
     let snap = await read(true);
     if (!notes._rows(snap).length && query(snap, { label: 'Folders', role: 'text' }).length) { await tap({ role: 'button', label: 'Notes', exact: true }); await sleep(0.7); snap = await read(true); }
+    // The list keeps its scroll: a search that scrolled down for a missing note left it in 2024, and the next
+    // lookup then missed a note made a minute ago. Back to the top (the large title "Notes"/"All iCloud" row) first.
+    for (let i = 0; i < 15; i++) {
+      const before = snap.sig;
+      await tools.scroll({ direction: 'up', verify: false }); touched(); await sleep(0.5);
+      snap = await read(true);
+      if (snap.sig === before) break;
+    }
     return notes._rows(snap).map(e => e.label);
   },
   // True when a note whose title starts with this is in the list.
@@ -948,7 +956,9 @@ const reminders = {
       await tapAt(item); await sleep(0.5);
     }
     await tap({ label: 'Done', role: 'button', region: 'top' });
-    const row = await waitFor({ label: new RegExp('^' + str(title).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ',') }, 6);
+    // The new row can land below the fold of a long list (a replay failed here once): look, then scroll for it.
+    const rowSel = { label: new RegExp('^' + str(title).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ',') };
+    const row = (await waitFor(rowSel, { timeout: 4, optional: true })) || (await scrollTo(rowSel, { max: 6, strict: false }));
     note(`reminder: ${row.label}`);
     return { row: row.label };
   },

@@ -41,11 +41,14 @@ class Phone:
         self.mcp = mcp
         self.lock = asyncio.Lock()
         self.last = time.time()
+        self.touched = 0.0  # when an input last reached the phone (a program, a nudge): what keeps it awake
 
     async def call(self, name, args):
         async with self.lock:
             res = await self.mcp.call_tool(name, args)
             self.last = time.time()
+            if name in ("run_code", "press_key", "tap"):
+                self.touched = time.time()
         texts = [c.text for c in res.content if c.type == "text"]
         return "\n".join(texts), bool(getattr(res, "isError", False))
 
@@ -400,10 +403,11 @@ def is_locked(r):
 async def device_locked(phone):
     """Locked, by what Poki itself can see. NOT devicectl: each `devicectl ... lockState` call opened a second
     CoreDevice peer, which closed Poki's service connections (2026-11-30: reads stalled for minutes after each one).
-    A read that does not answer at all also means locked: the accessibility service goes quiet on a locked phone."""
+    A read that does not answer is 'maybe': a locked phone goes quiet, but so does an app whose screen never holds
+    still (Weather: task h was thrown away as 'cannot unlock' while the phone sat unlocked in Weather)."""
     r = await phone.read()
     if r.get("error"):
-        return True
+        return None
     return is_locked(r)
 
 
@@ -463,18 +467,26 @@ UNLOCK = """async () => {
 async def unlock_if_locked(phone, log, quiet=False):
     """The host unlocks, checks it worked, tries twice; the model never sees the passcode."""
     for attempt in (1, 2, 3):
-        if not await device_locked(phone):
+        locked = await device_locked(phone)
+        if locked is False:
             if attempt > 1:
                 log("[host] unlocked")
+            return
+        # No answer from the tree: if something touched the phone in the last minute it cannot have locked.
+        if locked is None and time.time() - phone.touched < 60:
             return
         code = os.environ.get("IPHONE_PASSCODE", "")
         if not code:
             raise SystemExit("the phone is locked and IPHONE_PASSCODE is not set in .env")
         if attempt == 3:
             raise SystemExit("could not unlock the phone (still on the lock screen after two tries)")
-        log(f"[host] locked: unlocking (try {attempt})")
+        log(f"[host] {'locked' if locked else 'the screen does not answer'}: unlocking (try {attempt})")
         rec, raw, err = await phone.run(UNLOCK, {"code": code})
         log("  " + rec.replace("\n", " | ")[:200])
+        ok, result, error, steps, screen = parse_run(raw)
+        # No keypad after Home and a swipe up: the phone was not locked at all.
+        if locked is None and ok and isinstance(result, dict) and result.get("keypad") is False:
+            return
 
 
 class KeepAwake:

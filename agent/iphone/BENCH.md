@@ -53,6 +53,68 @@ The five "host check broken" rows are not counted as passes. The bug was the che
 for the note's row with role StaticText, and the same row read as `Other` in this session (roles flip between reads; in
 iteration 1 it read as StaticText). Fixed: rows are found by their text. The notes are still on the phone, so
 `bench.py --check c d e f` settles those rows without another agent run (a's check compares the note with the
-clipboard, which c and d overwrote: it needs a fresh run). `./resume.sh` does both.
+clipboard, which c and d overwrote: it needs a fresh run).
+**Settled at 23:05 with the fixed checker: c, d, e and f all PASS, so iteration 2 is 6/8 host-confirmed (b-g).**
 Also fixed after this iteration: a read asks the tree for 6 s twice and then reads the screen from its pixels (OCR), so
 an app like Weather cannot blind a program; `test_skills.mjs` runs the selector engine and the guards against a fake phone.
+
+## iteration 2b (2026-11-30 23:10): h alone, 0/1
+
+| Task | Pass | Path | Model calls | Programs (failed) | Seconds | Cost | What the host found |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| h | FAIL | plan | 1 | 1 (0) | 30 | $0.01 | the host's own lock check: Weather did not answer one read, "no answer" was coded as "locked", and the task was thrown away as "cannot unlock" on an unlocked phone |
+
+Fixed: an unanswered read is "maybe"; a phone touched in the last minute is awake; an unlock that finds no keypad means
+it was never locked. Poki's reads had also stopped answering altogether (three tasks in a row); a daemon restart cured
+it, and bench.py now restarts Poki and gives a crashed task one more try.
+
+## iteration 3 (all fixes) (2026-11-30 23:31): 8/8 pass, 18 model calls, 549 s, $0.082
+
+| Task | Pass | Path | Model calls | Programs (failed) | Seconds | Cost | What the host found |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| a | PASS | plan | 2 | 1 (0) | 103 | $0.026 | pasted from the clipboard: It consists of high-performance dual-core microprocessor (Xtensa® 32-bit LX7), a UL |
+| b | PASS | plan | 2 | 1 (0) | 41 | $0.006 | Bench B, 23:19 |
+| c | PASS | plan | 2 | 1 (0) | 54 | $0.006 | {"text":"Bench C\n￼\n","attachments":1} |
+| d | PASS | plan | 2 | 1 (0) | 57 | $0.006 | {"text":"Bench D\n￼\n","attachments":1} |
+| e | PASS | plan | 2 | 1 (0) | 56 | $0.007 | Bench E / iOS 27.2 / Storage used: 212.3 GB of 256 GB used |
+| f | PASS | plan | 2 | 1 (0) | 83 | $0.007 | Bench F / 1: Wikipedia, the free encyclopedia / 2: Apple / front tab: wikipedia.org |
+| g | PASS | plan | 2 | 1 (0) | 43 | $0.006 | Bench G, Incomplete, Tomorrow, 09:00 |
+| h | PASS | plan | 4 | 3 (1) | 110 | $0.017 | ios:true 84:true temp:true / Bench H review, Incomplete, Today, 18:00, Overdue |
+
+## replay (saved flows: no model expected) (2026-11-30 23:35): 2/2 pass, 6 model calls, 171 s, $0.020
+
+| Task | Pass | Path | Model calls | Programs (failed) | Seconds | Cost | What the host found |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| e | PASS | replay | 0 | 0 (0) | 47 | $0.000 | Bench E / iOS 27.2 / Storage used: 212.31 GB of 256 GB used |
+| g | PASS (repaired, not a free replay) | repair | 6 | 4 (0) | 124 | $0.020 | the saved program ran every step but did not see its new row within 6 s; the planner redid it. `reminders.create` now scrolls for the row (not re-run) |
+
+## stretch tier (apps with no skill) (2026-11-30 23:48): 4/6 pass, 33 model calls, 586 s, $0.130
+
+| Task | Pass | Path | Model calls | Programs (failed) | Seconds | Cost | What the host found |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| i | FAIL | plan | 12 | 8 (0) | 134 | $0.053 | no such event: the planner opened the new-event sheet but never got through its date and time pickers in 12 turns |
+| j | PASS | plan | 7 | 5 (1) | 123 | $0.026 | Bench J / Gateway of India, Mumbai / Travel time: 49 min (driving) / Distance: 24 mi |
+| k | FAIL by a wrong check | plan | 3 | 2 (1) | 177 | $0.015 | the note was right: Notes turns a typed `1. ` into a real list and drops the marker from the text, and the check counted markers |
+| l | PASS | plan | 3 | 2 (0) | 46 | $0.009 | 4 line(s) with a time |
+| m | PASS | plan | 4 | 3 (0) | 52 | $0.013 | photos:true notes:true memo:true |
+| n | PASS | plan | 4 | 3 (1) | 54 | $0.013 | Bench N /  / Buenos días, ¿cómo estás? |
+
+## stretch k again (2026-11-30 23:52): PASS after two checker fixes
+
+| Task | Pass | Path | Model calls | Programs (failed) | Seconds | Cost | What the host found |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| k | PASS | plan | 3 | 2 (0) | 143 | $0.020 | 3 title lines, 1 picture (check re-run with `--check k` after the fix below) |
+
+The first check of this run failed too, again the checker: an earlier lookup had scrolled the Notes list down to 2024
+and left it there, so the new note at the top was not seen. `notes.list()` now returns to the top first.
+With k counted, the stretch tier is 5 of 6; i (Calendar) is the real failure.
+
+## Summary (2026-11-30)
+
+| Set | Host-confirmed | Notes |
+| --- | --- | --- |
+| core a-h, iteration 3 | 8/8 | a-g one program and 2 model calls each (41-103 s); h 4 calls, 110 s; $0.082 for all eight |
+| flow replay | e: 0 model calls, 47 s, $0 | g's flow needed a repair (6 calls) |
+| stretch i-n (no skills) | 5/6 | 3-7 model calls each; Calendar event creation failed |
+
+Sonnet spend for every run in this file: $0.49 of the $20 budget.

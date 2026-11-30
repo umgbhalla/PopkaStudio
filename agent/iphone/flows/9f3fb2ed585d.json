@@ -3,14 +3,14 @@
   "app": null,
   "programs": [
     {
-      "code": "async () => {\n  const r = await photos.search('cat');\n  if (!r.results) throw new Error('no cat');\n  await photos.openResult(0);\n  await photos.copy();\n  await notes.create('Bench D', '', {paste: true});\n  const n = await notes.read();\n  return n;\n}",
+      "code": "async () => {\n  const r = await photos.search('cat');\n  if (!r.results) throw new Error('none');\n  await photos.openResult(0);\n  await photos.copy();\n  await notes.create('Bench D', '', {paste: true});\n  const n = await notes.read();\n  return n;\n}",
       "input": null
     }
   ],
   "proof": "Bench D",
   "risk": "navigation",
   "verified_on": {
-    "date": "2026-11-30 21:30",
+    "date": "2026-11-30 23:22",
     "model": "claude-sonnet-5-5"
   },
   "replays": 0

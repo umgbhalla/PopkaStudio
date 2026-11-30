@@ -69,39 +69,45 @@ receipt. The benchmark adds a second, independent check per task: a host program
 
 Core tasks a-h (BENCH.md has every row with what the host found):
 
-| Iteration | Agent finished | Host confirmed | Model calls per finished task | Seconds per finished task | Cost |
-| --- | --- | --- | --- | --- | --- |
-| 1 | 6 of 8 | 5 of 8 | 2 (a: 4) | 34-68 (a: 178) | $0.10 for all eight |
-| 1b (g h a) | g | g | 2 | 38 | $0.07 |
-| 2 | 7 of 8 | 2 of 8 (5 unread: the checker's bug) | 2 | 34-86 | $0.06 |
+| Run | Host confirmed | Model calls per task | Seconds per task | Cost |
+| --- | --- | --- | --- | --- |
+| iteration 1 | 5 of 8 | 2 (a: 4) | 34-68 (a: 178) | $0.10 |
+| iteration 2 | 6 of 8 (four of them settled later by the fixed checker) | 2 | 34-86 | $0.06 |
+| **iteration 3** | **8 of 8** | 2 (h: 4) | 41-103 (h: 110) | $0.08 |
+| flow replay | e: no model, 47 s, $0; g: repaired by the planner (6 calls) | | | $0.02 |
+| stretch tier i-n (Calendar, Maps, Safari+screenshot, Clock, three-app count, Translate: no skills) | 5 of 6 | 3-7 | 46-177 | $0.15 |
 
+Every pass above is the agent saying done AND a host program with no model finding the result on the phone.
 Before this session the measured task was "make a note": 4-7 model calls, 60-110 s, $0.015-0.03.
+Total Sonnet spend: $0.49 of the $20 budget.
 
 ## What still fails, said plainly
 
-- **Task h** (Weather + Settings + Calculator + Notes + Reminders) has not passed. Three tries died on the harness: the
-  `async()=>` wrapper, the auto-lock, then Weather's animated screen never answering a read. The OCR fallback for reads
-  was written after the last try and has not run on the phone.
-- **Iteration 2's notes tasks (a c d e f) are unconfirmed by the host.** The agent's own proof held, the checker was
-  wrong, and the phone left USB before the fixed checks could run.
-- **The iPhone dropped off USB at about 21:35** during task h: the Mac went to battery with nothing on its USB bus
-  (the watch board vanished at the same moment), so the laptop was unplugged from its hub. I waited 30 minutes; it did
-  not come back. Nothing after 21:35 ran on the phone: the OCR read fallback, the role-free rows, the stretch tier
-  (i-n) and a flow replay of the new tasks are written, and tested only against the fake phone
-  (`node test_skills.mjs`, 18 tests pass). `./resume.sh` runs exactly what is owed.
-- Not run on the phone at all: `spotlight.open`, `menu.longPressChoose`, `notes.append`, `photos.share`,
-  `safari.back`, worked programs 10 and 12 of the prompt.
+- **Calendar (stretch i)**: the planner opened the new-event sheet and could not drive its date and time pickers in 12
+  turns. Pickers (wheels, inline calendars) are the breaking point of text selectors; they need a skill.
+- **Flows are not yet dependable**: e replayed free; g's saved program ran but missed its own final check and went to
+  repair. `reminders.create` now scrolls for the new row; that change has not been re-run.
+- **Poki's reads sometimes stop answering for good** (three tasks in a row after the replug). A daemon restart cures
+  it and bench.py now does that once per crashed task, but phone.py itself does not, and the cause is not found.
+- **My checkers were wrong four times** (six words was enough; role StaticText; typed list markers; a list left
+  scrolled). Each wrong result is marked in BENCH.md and none is counted as a pass until re-checked.
+- `safari.title()` failed once on news.ycombinator.com (the page menu did not open its Share row) and cost 85 s.
+- Never run on the phone: `spotlight.open`, `menu.longPressChoose`, `photos.share`, `safari.back`, worked programs
+  10 and 12 of the prompt, the OCR fallback for reads (no read needed it after it was written), the notification
+  guard and the typing refusal (covered only by `test_skills.mjs`, 18 tests on a fake phone).
 - A PDF's "copied sentence" is OCR of the page: faithful to a letter or two, and it can glue two sentences.
-- `reminders.create` only knows the quick menu's dates and times; another time needs "Edit Details" by hand.
-- Search results are read for Google's markup (a level-3 heading link per result).
-- Things I did to the phone that the user should know: a WhatsApp group chat was opened once by the stolen tap; Rapido
-  was opened once by the old unlock; five screenshots and several Safari tabs made by probes are still there, as are
-  the `Bench A..G` notes, one `Bench B` memo and one `Bench G` reminder from the last iteration.
+- `reminders.create` only knows the quick menu's dates and times. Search results are read for Google's markup.
+- The Mac was unplugged from its hub from about 21:35 to 23:00; the work resumed when the phone came back.
+- Done to the phone, for the user to know: a WhatsApp group chat was opened once by a stolen tap (nothing typed; it is
+  marked read); Rapido was opened once by the old unlock; a Maps directions lookup to Gateway of India was made for
+  task j. Left behind: about ten screenshots in Photos and several Safari tabs (wikipedia, apple, a Google search,
+  Hacker News) made by the runs: I did not delete them because I cannot prove each one is mine. A 'Bench I' Calendar
+  event may exist half-made. The Bench notes, memo and reminders are deleted.
 
 ## Next
 
-1. Replug the phone, unlock it once, run `./resume.sh`: the five unread checks, task h, a clean iteration 3, two flow
-   replays, the stretch tier. Budget used so far: $0.24 of the $20 (23 Sonnet runs).
+1. A picker skill (date, time, wheel) and Calendar on top of it; then stretch i again.
+1b. Find why Poki's reads go dead, and move the restart-and-retry from bench.py into phone.py.
 2. Reads at 0.5 s: one held accessibility subscription instead of a new one per read (ipb's batched read).
 3. Skills for Calendar, Maps, Clock, Files, Mail-as-draft; custom date/time in Reminders.
 4. Policy from the design doc: side-effect steps wait for a spoken yes on the watch.

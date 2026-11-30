@@ -3,14 +3,14 @@
   "app": null,
   "programs": [
     {
-      "code": "async () => {\n  await device.home();\n  await device.screenshot();\n  await photos.openLatest();\n  await photos.copy();\n  await notes.create('Bench C', '', {paste: true});\n  const n = await notes.read();\n  return n;\n}",
+      "code": "async () => {\n  await device.home();\n  await device.screenshot();\n  await photos.openLatest();\n  await photos.copy();\n  await notes.create('Bench C', '', {paste: true});\n  const n = await notes.read();\n  return {att: n.attachments};\n}",
       "input": null
     }
   ],
   "proof": "Bench C",
   "risk": "navigation",
   "verified_on": {
-    "date": "2026-11-30 21:28",
+    "date": "2026-11-30 23:21",
     "model": "claude-sonnet-5-5"
   },
   "replays": 0
