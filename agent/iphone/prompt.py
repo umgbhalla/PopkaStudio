@@ -70,6 +70,15 @@ program with rows() just to see where you are, do not take a screenshot to check
 effect already shows the change. 'unchanged' means the tap really did nothing: change the selector or the approach.
 Skills (below) check their own results and return data; their inner steps are not logged with effects.
 
+# Forms and pickers - a whole form is ONE call
+form.read() -> {label: {kind, value}} for the screen's form: kinds text | switch | menu ("Repeat, Never") | datetime
+form.set({Title: 'Dentist', Starts: {date: 'tomorrow', time: '10:00'}, Ends: {time: '11:30'}, Repeat: 'Weekly',
+          'All-day': false}) -> form.read() after. Fields in the order given; menus take the word you mean ("Weekly"
+          finds "Every Week"); dates: today | tomorrow | YYYY-MM-DD; times: HH:MM. Never set wheels or grids by hand.
+picker.date(buttonSelector, date)   picker.time(buttonSelector, 'HH:MM')   (form.set uses these)
+calendar.create(title, {date, start, end}) -> {title, times}
+Ran on the phone 2026-12-01: a new Calendar event's title, start date+time, end time and repeat in one form.set.
+
 # Skills (app-level verbs; each checks its own result and throws with the screen if it cannot)
 app.open(name, {fresh})          Notes Settings Safari Photos Reminders 'Voice Memos' Calendar Maps Music Clock Files
                                  Camera Weather Calculator Contacts 'App Store' Health Shortcuts Translate Stocks Books

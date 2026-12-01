@@ -1117,6 +1117,80 @@ const picker = {
   },
 };
 
+// ------------------------------------------------------------------ forms --------------------------------------------
+// A form is rows: a label and the controls on its line. form.read() -> {label: {kind, value}}; form.set({...}) sets
+// every field by its kind in one call. (2026-12-01, user: "why is multi-level form input not a single scriptable
+// system".) Kinds: text (a field), switch, date/time (buttons on the label's row, set with the pickers), menu
+// ("Repeat, Never": opens and chooses), button (a row that opens a page).
+const DATE_RE = /^[A-Z][a-z]{2} \d{1,2}, \d{4}$/, TIME_RE = /^\d{1,2}:\d{2}$/;
+function formFields(snap) {
+  const out = {};
+  const sameRow = (a, b) => Math.abs(a.cy - b.cy) < 14;
+  for (const e of snap.els) {
+    if (FIELD_ROLES.includes(e.role) && e.label) out[e.label] = { kind: 'text', value: e.value, el: e };
+    else if (/Switch|Toggle/.test(e.role) && e.label) out[e.label] = { kind: 'switch', value: e.value === '1', el: e };
+    else if (e.role === 'Button' && /^[^,]+, [^,]+$/.test(e.label) && !DATE_RE.test(e.label)) {
+      const [k, v] = e.label.split(', ');
+      if (!out[k]) out[k] = { kind: 'menu', value: v, el: e };
+    }
+  }
+  for (const lab of snap.els.filter(e => e.role === 'StaticText' && e.label && e.label.length < 30)) {
+    const row = snap.els.filter(e => e !== lab && e.role === 'Button' && sameRow(e, lab) && e.cx > lab.cx);
+    const d = row.find(e => DATE_RE.test(e.label)), t = row.find(e => TIME_RE.test(e.label));
+    if (d || t) out[lab.label] = { kind: 'datetime', value: { date: d && d.label, time: t && t.label }, el: lab, dateEl: d, timeEl: t };
+  }
+  return out;
+}
+// Choose an item of the menu that is open: exact, then a known synonym (one app says "Weekly", the next "Every
+// Week" - Calendar's event and reminder menus differ, 2026-12-01), then contains; else list what the menu offers.
+const SYNONYMS = { daily: ['every day'], weekly: ['every week'], biweekly: ['every 2 weeks'], fortnightly: ['every 2 weeks'], monthly: ['every month'], yearly: ['every year'], annually: ['every year'], never: ['none'], none: ['never'] };
+async function menuChoose(want) {
+  const w = lc(want);
+  await waitFor({ role: 'button' }, 3);
+  const items = S.snap.els.filter(e => /Button|MenuItem|Cell/.test(e.role) && e.label && !/^Dismiss/.test(e.label));
+  const pickIt = items.find(e => lc(e.label) === w) || items.find(e => (SYNONYMS[w] || []).includes(lc(e.label)))
+    || items.find(e => lc(e.label).includes(w)) || items.find(e => w.includes(lc(e.label)));
+  if (!pickIt) throw new Error('menu has no "' + want + '": it offers ' + items.slice(0, 20).map(e => '"' + e.label + '"').join(', '));
+  await tapAt(pickIt, 'choose ' + describe(pickIt));
+  await sleep(0.5);
+  return pickIt.label;
+}
+const form = {
+  async read() {
+    const f = formFields(await read(true));
+    const plain = {};
+    for (const k of Object.keys(f)) plain[k] = { kind: f[k].kind, value: f[k].value };
+    return plain;
+  },
+  // form.set({Title: 'Dentist', Starts: {date: 'tomorrow', time: '10:00'}, Ends: {time: '11:30'}, 'All-day': false,
+  //           Repeat: 'Weekly'}) -> form.read() afterwards. Fields are set in the order given.
+  async set(spec) {
+    for (const key of Object.keys(spec)) {
+      const want = spec[key];
+      const fields = formFields(await read(true));
+      const name = Object.keys(fields).find(k => k === key) || Object.keys(fields).find(k => lc(k) === lc(key)) || Object.keys(fields).find(k => lc(k).startsWith(lc(key)));
+      if (!name) throw new Error('form.set: no field "' + key + '" on this screen. Fields: ' + Object.keys(fields).join(', '));
+      const f = fields[name];
+      if (f.kind === 'text') { await fill({ role: f.el.role, label: f.el.label }, str(want)); }
+      else if (f.kind === 'switch') { if (!!want !== f.value) await tapAt(f.el, 'switch ' + name); }
+      else if (f.kind === 'menu') {
+        if (lc(f.value) !== lc(want)) {
+          // tap (not tapAt): an open wheel can push the row off screen, and tap scrolls to find it
+          await tap({ role: 'Button', label: f.el.label, exact: true });
+          await menuChoose(want);
+        }
+      } else if (f.kind === 'datetime') {
+        const w = typeof want === 'object' ? want : (TIME_RE.test(str(want)) ? { time: want } : { date: want });
+        const nthOf = (re, el) => query(S.snap, { label: re }).findIndex(x => Math.abs(x.cy - el.cy) < 3 && Math.abs(x.cx - el.cx) < 3);
+        if (w.date && f.dateEl) await picker.date({ label: DATE_RE, nth: Math.max(0, nthOf(DATE_RE, f.dateEl)) }, w.date);
+        if (w.time) { const tf = formFields(await read(true))[name].timeEl; await picker.time({ label: TIME_RE, nth: Math.max(0, nthOf(TIME_RE, tf)) }, w.time); }
+      }
+      note('form ' + name + ' = ' + JSON.stringify(want));
+    }
+    return await form.read();
+  },
+};
+
 const calendar = {
   // calendar.create(title, {date: 'tomorrow', start: '15:00', end: '16:00'}) -> the day cell's value after saving
   async create(title, opts) {
@@ -1137,7 +1211,7 @@ const calendar = {
 
 // Skills check their own results; the verbs inside them skip the effect read (it would cost a read per inner step).
 // (only async methods: a sync helper like notes._rows must stay sync - wrapping it broke bench setup on 2026-12-01)
-for (const __o of [app, device, clipboard, alerts, sheet, menu, safari, notes, photos, voiceMemos, settings, reminders, spotlight, picker, calendar]) for (const __k of Object.keys(__o)) if (typeof __o[__k] === 'function' && __o[__k].constructor.name === 'AsyncFunction') {
+for (const __o of [app, device, clipboard, alerts, sheet, menu, safari, notes, photos, voiceMemos, settings, reminders, spotlight, picker, calendar, form]) for (const __k of Object.keys(__o)) if (typeof __o[__k] === 'function' && __o[__k].constructor.name === 'AsyncFunction') {
   const __f = __o[__k];
   __o[__k] = async function (...a) { S.depth++; try { return await __f.apply(__o, a); } finally { S.depth--; } };
 }
