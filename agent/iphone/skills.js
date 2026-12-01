@@ -67,7 +67,9 @@ function inRegion(e, name) {
 // only = lock screen; the same 160 s with this nudge = still in the app.) F13 does nothing in any app but counts as
 // the user being there, so one is pressed whenever 8 s have passed without an input.
 async function nudge() {
-  if (Date.now() - S.lastActive < 8000) return;
+  // 45 s, not 8 s (2026-12-01): every hardware key puts iOS in keyboard-focus mode, which draws focus rings over the
+  // app (the user saw outlines everywhere). Auto-lock was measured at 100-150 s idle, so 45 s still keeps it awake.
+  if (Date.now() - S.lastActive < 45000) return;
   S.lastActive = Date.now();
   try { await tools.press_key({ key: 'f13', verify: false }); } catch (e) {}
 }
