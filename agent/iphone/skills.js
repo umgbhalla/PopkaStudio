@@ -1024,9 +1024,120 @@ const reminders = {
   async list() { await app.open('Reminders'); const snap = await read(true); return snap.els.filter(e => /, (Incomplete|Completed)/.test(e.label)).map(e => e.label); },
 };
 
+// ------------------------------------------------------------------ pickers ------------------------------------------
+// iOS 27 wheels read as Adjustable with a meaningless value ("4997"); typing digits into them does nothing (probed
+// 2026-12-01 in Calendar). What works: one short upward swipe (5% of the screen) moves a wheel one row forward, and
+// the button the wheel belongs to ("06:00") shows the real value. So: swipe by the difference, read the button, fix.
+const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const WEEKDAYS = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+function toDate(d) {
+  if (d instanceof Date) return d;
+  const now = new Date(), t = lc(d);
+  if (t === 'today') return now;
+  if (t === 'tomorrow') return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const m = str(d).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) return new Date(+m[1], +m[2] - 1, +m[3]);
+  const p = new Date(str(d));
+  if (isNaN(p)) throw new Error('picker.date: give a date as "today", "tomorrow", "YYYY-MM-DD" or a Date (got "' + d + '")');
+  return p;
+}
+const hhmm = s => { const m = str(s).match(/(\d{1,2}):(\d{2})/); return m ? [+m[1], +m[2]] : null; };
+async function wheelSwipe(wheel, rows) {
+  const fx = wheel.cx / S.W, fy = wheel.cy / S.H, step = 0.05;
+  for (let i = 0; i < Math.abs(rows); i++) await tools.swipe({ from_x: wheel.cx, from_y: wheel.cy, to_x: wheel.cx, to_y: wheel.cy + (rows > 0 ? -1 : 1) * step * S.H, duration_ms: 260, verify: false });
+  touched();
+}
+const picker = {
+  // picker.time(fieldSel, '15:30'): fieldSel is the time button ('06:00' as shown, or {label: /^\d\d:\d\d$/, nth: 0}).
+  async time(fieldSel, target) {
+    const want = hhmm(target);
+    if (!want) throw new Error('picker.time: give "HH:MM" (got "' + target + '")');
+    let field = await waitFor(fieldSel, { strict: true });
+    const fieldNth = query(S.snap, { label: /^\d{1,2}:\d{2}$/ }).findIndex(e => e.cy === field.cy && e.cx === field.cx);
+    const findField = async () => { const all = query(await read(true), { label: /^\d{1,2}:\d{2}$/ }); return all[Math.max(0, fieldNth)] || all[0]; };
+    // time wheels are the unlabelled Adjustables; a date grid's "Month" Adjustable is not one (2026-12-01)
+    // the wheels of THIS field: the unlabelled Adjustables nearest below its button (start and end rows each open their
+    // own pair at the same x - picking by x alone moved the start while setting the end, 2026-12-01)
+    const timeWheels = snap => {
+      const f = (query(snap, { label: /^\d{1,2}:\d{2}$/ })[Math.max(0, fieldNth)]) || field;
+      const ws = snap.els.filter(e => e.role === 'Adjustable' && !e.label && e.cy > f.cy);
+      if (!ws.length) return [];
+      const top = Math.min(...ws.map(e => e.y));
+      return ws.filter(e => Math.abs(e.y - top) < 25).sort((a, b) => a.cx - b.cx);
+    };
+    if (timeWheels(await read(true)).length < 2) { await tapAt(field, 'open ' + describe(field)); await sleep(0.8); }
+    // Tap a row of the wheel: one row is ~34 pt from the selection band, a tap there selects it (no momentum, unlike a
+    // swipe). Up to 3 rows a tap, read the button, repeat. (Measured 2026-12-01: +34 pt -> +1 h, +68 -> +2 h, -34 -> -1 h;
+    // the first tap on a wheel can be swallowed as focus - the loop just taps again.)
+    const ROW = 34;
+    const cur = async () => { await sleep(0.55); S.dirty = true; return hhmm((await findField()).label); };
+    const settleWheel = async (idx, goal, mod) => {
+      let step = idx === 0 ? 1 : 5;
+      for (let n = 0; n < 16; n++) {
+        const now = await cur();
+        let d = goal - now[idx]; if (d > mod / 2) d -= mod; if (d < -mod / 2) d += mod;
+        const rows = Math.round(d / step);
+        if (!rows) return;
+        const k = Math.max(-2, Math.min(2, rows));  // 3 rows (102 pt) from the band did nothing on 2026-12-01; 1-2 rows work
+        const w = timeWheels(S.snap)[idx];
+        await tools.tap({ x: w.cx, y: w.cy + k * ROW, verify: false }); touched();
+        if (idx === 1 && n === 0) { const m2 = (await cur())[1]; const moved = ((m2 - now[1]) + 90) % 60 - 30; if (moved && Math.sign(moved) === Math.sign(k)) step = Math.max(1, Math.round(Math.abs(moved) / Math.abs(k))); }
+      }
+      throw new Error('picker.time: the ' + (idx ? 'minute' : 'hour') + ' wheel did not reach ' + goal);
+    };
+    await settleWheel(0, want[0], 24);
+    await settleWheel(1, want[1], 60);
+    field = await findField();
+    if (hhmm(field.label)[0] === want[0] && hhmm(field.label)[1] === want[1]) { note('picker.time -> ' + field.label); return field.label; }
+    const last = await findField();
+    throw new Error('picker.time: wanted ' + target + ' but the button shows ' + (last && last.label));
+  },
+  // picker.date(fieldSel, 'tomorrow' | 'YYYY-MM-DD'): taps the date button, then the day's button in the grid
+  // ("Wednesday, December 2"; today's reads "Today, Tuesday, December 1"), moving months when needed.
+  async date(fieldSel, target) {
+    const d = toDate(target);
+    const day = new RegExp('(^|, )' + WEEKDAYS[d.getDay()] + ', ' + MONTHS[d.getMonth()] + ' ' + d.getDate() + '$');
+    // the first tap can only dismiss the keyboard: expect the month grid ("Month" Adjustable), tap again if not
+    // The date button toggles its grid, so never tap twice blindly: tap, wait up to 5 s for the grid ("Month"); only if
+    // it is truly not there (the first tap was spent dismissing the keyboard) tap once more. (2026-12-01: a 2.5 s check
+    // missed a slow grid and the retry closed it again.)
+    if (!(await exists({ label: day }, 0.5))) {
+      await tap(fieldSel);
+      if (!(await exists({ label: 'Month' }, 5)) && !(await exists({ label: day }, 0.5))) { await tap(fieldSel); await waitFor({ label: 'Month' }, 5); }
+    }
+    for (let i = 0; i < 13 && !(await exists({ label: day }, 1)); i++) {
+      const fwd = d > new Date();
+      const nav = (await find({ label: fwd ? /next month/i : /previous month/i }))[0];
+      if (!nav) throw new Error('picker.date: ' + MONTHS[d.getMonth()] + ' ' + d.getDate() + ' is not in the grid and there is no month button');
+      await tapAt(nav, 'month ' + (fwd ? 'forward' : 'back')); await sleep(0.5);
+    }
+    await tap({ label: day });
+    note('picker.date -> ' + MONTHS[d.getMonth()] + ' ' + d.getDate());
+    return d.toDateString();
+  },
+};
+
+const calendar = {
+  // calendar.create(title, {date: 'tomorrow', start: '15:00', end: '16:00'}) -> the day cell's value after saving
+  async create(title, opts) {
+    const o = opts || {};
+    await app.open('Calendar', { fresh: true });
+    await key('cmd+n');
+    await waitFor({ role: 'field', label: 'Title' }, 6);
+    await type(title, { keys: true });
+    if (o.date) await picker.date({ label: /^[A-Z][a-z]{2} \d{1,2}, \d{4}$/, nth: 0 }, o.date);
+    if (o.start) await picker.time({ label: /^\d{1,2}:\d{2}$/, nth: 0 }, o.start);
+    if (o.end) await picker.time({ label: /^\d{1,2}:\d{2}$/, nth: 1 }, o.end);
+    const shown = (await find({ label: /^\d{1,2}:\d{2}$/ })).map(b => b.label);
+    await tap({ label: 'Done', region: 'top' });
+    note('calendar event "' + title + '" ' + shown.join('-'));
+    return { title, times: shown };
+  },
+};
+
 // Skills check their own results; the verbs inside them skip the effect read (it would cost a read per inner step).
 // (only async methods: a sync helper like notes._rows must stay sync - wrapping it broke bench setup on 2026-12-01)
-for (const __o of [app, device, clipboard, alerts, sheet, menu, safari, notes, photos, voiceMemos, settings, reminders, spotlight]) for (const __k of Object.keys(__o)) if (typeof __o[__k] === 'function' && __o[__k].constructor.name === 'AsyncFunction') {
+for (const __o of [app, device, clipboard, alerts, sheet, menu, safari, notes, photos, voiceMemos, settings, reminders, spotlight, picker, calendar]) for (const __k of Object.keys(__o)) if (typeof __o[__k] === 'function' && __o[__k].constructor.name === 'AsyncFunction') {
   const __f = __o[__k];
   __o[__k] = async function (...a) { S.depth++; try { return await __f.apply(__o, a); } finally { S.depth--; } };
 }

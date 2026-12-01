@@ -102,7 +102,17 @@ def as_arrow(code):
     return "async () => {\n" + c + "\n}"
 
 
+AWAITABLE = r"(?:tap|longPress|doubleTap|fill|type|key|waitFor|waitAny|exists|find|scroll|scrollTo|swipe|settle|sleep|rows|screenText|readMatch|ocrText|(?:app|device|clipboard|alerts|sheet|menu|safari|notes|photos|voiceMemos|settings|reminders|spotlight|picker|calendar)\.\w+)"
+
+
+def add_awaits(code):
+    """A verb called without await races the next step (2026-12-01: Calendar run, key('cmd+n') and key('up') unawaited).
+    A bare call at the start of a statement gets its await; calls inside expressions are left alone."""
+    return re.sub(r"(^|[;{}]\s*|\n\s*)(?<!await )(?<![.\w])(" + AWAITABLE + r")\(", r"\1await \2(", code)
+
+
 def wrap(code, host=False):
+    code = add_awaits(code)
     extra = (HERE / "bench_host.js").read_text() if host else ""  # (the benchmark's own setup/checks: it may delete its items)
     return ("async () => {\n" + SKILLS.read_text() + "\n" + extra + "\nconst __main = (" + as_arrow(code) + ");\n"
             "try { const __r = await __main(); let end = ''; try { end = S.snap ? rowsOf(S.snap.at && Date.now() - S.snap.at < 3000 && !S.dirty ? S.snap : await read(true), 30) : ''; } catch (_) {}\n"
