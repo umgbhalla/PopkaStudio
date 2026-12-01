@@ -143,7 +143,10 @@ const throws = async (fn) => { try { await fn(); return ''; } catch (e) { return
   const p = phone(NOTES_LIST);
   p.api.S.lastActive = Date.now() - 20000;
   await p.api.read(true);
-  ok('keep-awake: an idle read presses F13 first', p.log.some(([n, a]) => n === 'press_key' && a.key === 'f13'));
+  ok('keep-awake: no key after only 20 s idle (each key draws focus rings)', !p.log.some(([n, a]) => n === 'press_key' && a.key === 'f13'));
+  p.api.S.lastActive = Date.now() - 50000;
+  await p.api.read(true);
+  ok('keep-awake: an idle read after 45 s presses F13 first', p.log.some(([n, a]) => n === 'press_key' && a.key === 'f13'));
 }
 
 // ---- effects: every action says what it did (2026-12-01)
