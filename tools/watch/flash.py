@@ -19,7 +19,8 @@ import sys
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(ROOT, "studio"))
 CLI = os.path.join(ROOT, ".tools", "bin", "arduino-cli")
-ESPTOOL = next(iter(glob.glob(os.path.join(ROOT, ".tools", "arduino-s3", "toolchain", "esptool*", "esptool"))), "esptool")
+ESPTOOL = next(iter(glob.glob(os.path.join(ROOT, ".tools", "arduino-s3", "toolchain", "esptool*", "esptool"))
+                    + glob.glob(os.path.expanduser("~/Library/Arduino15/packages/esp32/tools/esptool_py/*/esptool"))), "esptool")  # (or install.sh's core)
 ENV = {**os.environ, "ARDUINO_DIRECTORIES_USER": os.path.join(ROOT, ".tools", "arduino-s3")}  # (the ESP32 core 3.3.11)
 
 

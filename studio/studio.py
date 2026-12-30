@@ -80,7 +80,6 @@ import gen_icons as gi  # noqa: E402 — the weather icons
 import halo_assets as ha  # noqa: E402 — the board's font and image code
 import p4v  # noqa: E402 — a video into a clip for the P4's Video app
 import stream  # noqa: E402 — the Video app's clips over Wi-Fi from here (the Stream switch)
-import stt  # noqa: E402 — Notes: the speech recognizer on this computer
 
 assets_lock = threading.Lock()  # gen_icons keeps its scale in a module global; halo_assets writes previews
 
@@ -110,8 +109,7 @@ KINDS = {"date": 0, "clock": 1, "weather": 2,                                   
          "rtime": 45, "rname": 46, "rsong": 47, "rbtn": 48, "rline": 49, "rrays": 50, "rplay": 51,
          "rbrowse": 52, "rfolder": 53, "rvolume": 54,
          "wxdigits": 55, "wxcurve": 56, "wxbaro": 57, "wxwear": 58, "wxbuddy": 59, "wxpixel": 60, "wxweek": 61,
-         "pomodoro": 62, "settings": 63, "wxapp": 64, "stopwatch": 65, "timer": 66, "world": 67, "scene": 68, "batpill": 69,
-         "notes": 70}
+         "pomodoro": 62, "settings": 63, "wxapp": 64, "stopwatch": 65, "timer": 66, "world": 67, "scene": 68, "batpill": 69}
 # The weather widgets (wxwidgets.h; web/mockups/weather-widgets.html, the variants the user kept on 14 Nov 2026): the
 # round board's; only those a project has go into its firmware (FN_WXW: a bit a widget, from wxdigits)
 WXW = ("wxdigits", "wxcurve", "wxbaro", "wxwear", "wxbuddy", "wxpixel", "wxweek")
@@ -289,8 +287,6 @@ DEFAULTS = {
     "wxapp": {"name": "Weather app"},
     # Wear OS's clock apps on the kit (clocks.h): the round board's
     "stopwatch": {"name": "Stopwatch"}, "timer": {"name": "Timer"}, "world": {"name": "World clock"},
-    # Notes (notes.h): speak and the words are typed; recognized on this computer (stt.py, tools/stt) — the round board's
-    "notes": {"name": "Notes"},
     "video": {"name": "Video"},  # tiles and a player, clips from the microSD card (video.h): a board with a passport listing it
     # The Radio (radio.h, the round board's): the favourites — the tuner's scale at first — and Browse's folders of the
     # Radio Browser catalog. The defaults are only stations whose broadcasters publish these links for other players
@@ -410,7 +406,7 @@ ICONS = {"chevron": 0xF054, "bell": 0xF0F3, "music": 0xF001, "sun": 0xF185, "gea
          "stopwatch": 0xF2F2, "image": 0xF03E, "chat": 0xF086, "wrench": 0xF0AD, "lock": 0xF023, "menu": 0xF0C9,
          "tv": 0xF26C, "mic": 0xF130, "chip": 0xF2DB, "memory": 0xF538, "thermo": 0xF2C9,
          "reset": 0xF2F1, "plus": 0x002B, "xmark": 0xF00D, "pause": 0xF04C,
-         "info": 0xF05A, "tower": 0xF519, "grid": 0xF009, "timer": 0xF252, "pen": 0xF304}
+         "info": 0xF05A, "tower": 0xF519, "grid": 0xF009, "timer": 0xF252}
 MU_ACCENTS = '"àáâãäåæçèéêëìíîïñòóôõöøùúûüýÿÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÑÒÓÔÕÖØÙÚÛÜÝßœŒ’"'  # (muapp.h: Latin letters with accents, as tracks' tags have them)
 # HaloWatch's fonts of the gallery (its halo.conf: t_title, t24, t20, ic24) — in every PopkaWatch, as gl_*
 GALLERY_FONTS = [
@@ -474,7 +470,7 @@ SETTINGS_FONTS = {
     "display": ["font  gl_ic32   fa-solid-900.ttf    32  0xf068 0xf067   # Display: the slider's minus and plus"],
     "battery": ["font  gl_n92    GoogleSansFlex.ttf  92  digits \"%-\" @wght=660,ROND=100   # Battery: the percent"],
     "stchart": ["font  gl_t16    GoogleSansFlex.ttf  16  digits \"APMTWFS\" @wght=620,wdth=104,ROND=100   # Steps: hours, days"],
-    ("recorder", "notes"): ["font  gl_n44    GoogleSansFlex.ttf  44  digits \":\" @wght=660,ROND=100   # Recorder: the timer",
+    "recorder": ["font  gl_n44    GoogleSansFlex.ttf  44  digits \":\" @wght=660,ROND=100   # Recorder: the timer",
                  "font  gl_rc32   fa-solid-900.ttf    32  0xf04b 0xf04c 0xf028   # Recorder: play, pause, the volume"],
     ("devcard", "device", "charge"): [
         "font  gl_n80    GoogleSansFlex.ttf  80  digits \"%.,°−-\" @wght=660,ROND=100   # About, Power: the big number",
@@ -595,9 +591,6 @@ ROUND_APP_FONTS["pomodoro"] = [
     "font  gl_pm_n40   GoogleSansFlex.ttf  40  digits @wght=660,ROND=100   # Pomodoro: the settings' values",
     "font  gl_pm_ic30  fa-solid-900.ttf    30  0xf06e 0xf7b6 0xf5ca 0xf051 0xf0e2 0xf013 0xf00d 0xf054 0xf053 0xf068 0xf067"
     "   # Pomodoro: the modes' icons, the buttons'"]
-ROUND_APP_FONTS["notes"] = [  # Notes (notes.h): a note's words; the bin, the microphone
-    "font  gl_nt_txt  GoogleSansFlex.ttf  28  latin punct " + MU_ACCENTS[:-1] + '°"' + "  @wght=450,wdth=100,ROND=100   # Notes: the reader",
-    "font  gl_nt_ic31 fa-solid-900.ttf    31  0xf2ed 0xf130   # Notes: the bin, the microphone"]
 ROUND_APP_FONTS["radio"] = [  # the Radio (radio.h): names and songs from anywhere in the world
     f"font  gl_ra_n52   GoogleSansFlex.ttf  52  {RADIO_LETTERS} @wght=620,wdth=104,ROND=100 +else=Nunito.ttf:700   # Radio: the station (big)",
     f"font  gl_ra_n32   GoogleSansFlex.ttf  32  {RADIO_LETTERS} @wght=620,wdth=104,ROND=100 +else=Nunito.ttf:700   # Radio: a long station, the lists' heads",
@@ -1768,7 +1761,6 @@ def write_sketch(project, folder, meta=None):
     fonts, icons = {}, {}  # spec -> name, (set, scale) -> name
     all_layers = [layer for scr in screens for layer in scr["layers"]]
     pomo = next((layer for layer in all_layers if layer["type"] == "pomodoro" and not layer["hidden"]), None)  # (pomodoro.h)
-    notes = any(layer["type"] == "notes" for layer in all_layers)
     rect = is_rect(project.get("board"))
     for layer in all_layers:
         if font_spec(layer, rect):
@@ -1854,7 +1846,6 @@ def write_sketch(project, folder, meta=None):
           f"#define FN_BATTERY {1 if any(layer['type'] == 'battery' for layer in all_layers) else 0}",
           f"#define FN_MUSIC {1 if any(layer['type'] == 'music' for layer in all_layers) else 0}",
           f"#define FN_RECORDER {1 if any(layer['type'] == 'recorder' for layer in all_layers) else 0}",
-          f"#define FN_NOTES {1 if notes else 0}  // Notes (notes.h): needs Wi-Fi — the computer recognizes the words",
           f"#define FN_POMODORO {1 if pomo else 0}",
           f"#define FN_SETTINGS {1 if any(layer['type'] == 'settings' for layer in all_layers) else 0}",
           *(["// Pomodoro's starting settings (pomodoro.h): minutes, the long break after N, the alert, Auto-start",
@@ -1920,10 +1911,7 @@ def write_sketch(project, folder, meta=None):
                     f"#define PW_WIFI_SSID {c_string(pick[0])}\n#define PW_WIFI_PASS {c_string(pick[1])}\n"
                     # the other saved networks: tried in turn when the main one is not there (HaloClock.h)
                     + ("#define PW_WIFI_MORE {" + ", ".join("{" + c_string(n) + ", " + c_string(pw) + "}"
-                                                           for n, pw in more) + "}\n" if more else "")
-                    # Notes: where the words are recognized — this computer (stt.py)
-                    + (f"#define PW_STT_HOST {c_string(f'{stt.lan_ip()}:{stt.PORT}')}\n#define PW_STT_TOKEN {c_string(stt.token())}\n"
-                       if notes and stt.lan_ip() else ""))
+                                                           for n, pw in more) + "}\n" if more else ""))
     elif os.path.exists(net):
         os.remove(net)
     for (iset, scale), name in icons.items():
@@ -3204,10 +3192,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(403, {"error": "forbidden"})
         url = urllib.parse.urlparse(self.path)
         try:
-            if url.path == "/api/stt":  # the page's microphone (Notes: js/stt.js): int16 at ?rate=, ?s= whose, ?end=1 — the last
-                q = urllib.parse.parse_qs(url.query)
-                pcm = self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 4 << 20))
-                return self.send(*stt.Link.piece(q["s"][0][:40], int(float(q["rate"][0])), pcm, "end" in q))
             if url.path == "/api/video/add":  # the file itself is the body; ?name= its name on the computer
                 n = int(self.headers.get("Content-Length") or 0)
                 if not shutil.which("ffmpeg"):
