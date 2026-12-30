@@ -28,7 +28,20 @@
 #else
 #define HAS_MUSIC 0
 #endif
-#if defined(__EMSCRIPTEN__) || (defined(FN_RECORDER) && FN_RECORDER)  // the Recorder (recorder.h)
+// Notes (notes.h, on the kit): the round board's, in a firmware with it and in the page
+#if defined(HALO_ROUND) && (defined(__EMSCRIPTEN__) || (defined(FN_NOTES) && FN_NOTES))
+#define HAS_NOTES 1
+static void notes_enter();
+static void notes_update(float dt);
+static void notes_layout(const HaloView &v);
+static void notes_draw();
+static void notes_tick(float dt);
+static bool notes_busy();
+static bool nt_owns_mic();
+#else
+#define HAS_NOTES 0
+#endif
+#if defined(__EMSCRIPTEN__) || (defined(FN_RECORDER) && FN_RECORDER) || HAS_NOTES  // the Recorder (recorder.h; Notes hears through its microphones)
 #define HAS_RECORDER 1
 #else
 #define HAS_RECORDER 0
@@ -927,6 +940,9 @@ static void settings_tick(float dt) {  // every frame, whatever is on screen
 #if HAS_RECORDER
   recorder_tick(dt);  // the microphones, the wave, the timer; the screen gone — the recording stops
 #endif
+#if HAS_NOTES
+  notes_tick(dt);  // the recognizer's lines, the microphones to it; the screen gone — the dictation ends
+#endif
 #if HAS_POMODORO
   pomodoro_tick(dt);  // the interval runs out with the screen closed too
 #endif
@@ -945,6 +961,9 @@ static bool settings_busy() {
   bool busy = false;
 #if HAS_RECORDER
   busy |= rc_busy();
+#endif
+#if HAS_NOTES
+  busy |= notes_busy();
 #endif
 #if HAS_POMODORO
   busy |= pm_busy();  // (the alert ringing)
@@ -1008,6 +1027,9 @@ static void settings_enter(const FaceScreen &S) {
   for (uint8_t k : {FL_STOPWATCH, FL_TIMER, FL_WORLD})
     if (st_has(S, k)) clocks_enter(k);
 #endif
+#if HAS_NOTES
+  if (st_has(S, FL_NOTES)) notes_enter();
+#endif
 #if HAS_RADIO
 #if HAS_RAPP
   if (st_has(S, FL_RADIO)) rapp_enter();
@@ -1050,6 +1072,9 @@ static void settings_update(const FaceScreen &S, float dt) {
   for (uint8_t k : {FL_STOPWATCH, FL_TIMER, FL_WORLD})
     if (st_has(S, k)) clocks_update(k, dt);
 #endif
+#if HAS_NOTES
+  if (st_has(S, FL_NOTES)) notes_update(dt);
+#endif
 #if HAS_RADIO
 #if HAS_RAPP
   if (st_has(S, FL_RADIO)) rapp_update(dt);
@@ -1090,6 +1115,9 @@ static void settings_layout(FaceRun &R, uint8_t kind, const HaloView &v) {
 #endif
 #if HAS_CLOCKS
   if (kind == FL_STOPWATCH || kind == FL_TIMER || kind == FL_WORLD) clocks_layout(kind, v);
+#endif
+#if HAS_NOTES
+  if (kind == FL_NOTES) notes_layout(v);
 #endif
 #if HAS_RADIO
 #if HAS_RAPP
@@ -1140,6 +1168,9 @@ static void settings_draw(uint8_t kind) {
 #endif
 #if HAS_CLOCKS
   if (kind == FL_STOPWATCH || kind == FL_TIMER || kind == FL_WORLD) clocks_draw(kind);
+#endif
+#if HAS_NOTES
+  if (kind == FL_NOTES) notes_draw();
 #endif
 #if HAS_RADIO
 #if HAS_RAPP

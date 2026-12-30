@@ -113,7 +113,8 @@ enum : uint8_t {
   FL_WXAPP,     // Weather: one long page on the UI kit — hero, 12 hours, 7 days, details, location (wxapp.h)
   FL_STOPWATCH, FL_TIMER, FL_WORLD,  // Wear OS's clock apps on the kit: Stopwatch, Timer, World clock (clocks.h)
   FL_SCENE,  // a flat illustration behind the face (scene.h)
-  FL_BATPILL  // the battery as a small battery-shaped pill: its percent inside, the charge as its fill (widgets.h)
+  FL_BATPILL,  // the battery as a small battery-shaped pill: its percent inside, the charge as its fill (widgets.h)
+  FL_NOTES  // Notes: speak and the words are typed (the computer recognizes them) — a screen of its own (notes.h)
 };
 static inline bool fl_wxw(uint8_t k) {  // a weather widget (wxwidgets.h)
   return k >= FL_WXDIGITS && k <= FL_WXWEEK;
@@ -542,6 +543,9 @@ static inline bool fl_section(uint8_t k) {
 #endif
 #if HAS_CLOCKS
          || k == FL_STOPWATCH || k == FL_TIMER || k == FL_WORLD
+#endif
+#if HAS_NOTES
+         || k == FL_NOTES
 #endif
       ;
 }

@@ -1,0 +1,13 @@
+[package]
+name = "popka-stt"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# TinyASR (github.com/dkaraush/tinyasr c2e03f2, Apache-2.0), its library only: the repository carries 1.2 GB of models
+tinyasr = { path = "vendor/tinyasr" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

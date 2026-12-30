@@ -389,7 +389,11 @@ static void recorder_tick(float dt) {  // every frame, whatever is on screen
       while (!rc_skip && rc_n < rc_cap && (got = halo_mic_read(rc_buf + rc_n, min(512, rc_cap - rc_n))) > 0)
         rc_take(rc_buf + rc_n, got, rc_n), rc_n += got;
       if (rc_cnt) rc_cur[0] = rc_level(sqrtf((float)rc_sq / rc_cnt)), rc_cur[1] = rc_level(rc_pk);
-    } else rc_drain();
+    }
+#if HAS_NOTES
+    else if (nt_owns_mic()) {}  // (Notes is open: it takes the microphones' ring itself — notes.h)
+#endif
+    else rc_drain();
   }
   if (rc_state == RC_REC) {
     rc_t = fminf(rc_t + dt, (float)rc_n / rc_rate + 0.25f);

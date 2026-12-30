@@ -183,6 +183,23 @@
      "icon": "music"
     },
     {
+     "type": "card",
+     "hidden": false,
+     "dx": 0,
+     "dy": 0,
+     "color2": "#2E3034",
+     "id": "card_notes",
+     "name": "Notes card",
+     "text": "Notes",
+     "subtitle": "speak and it types",
+     "icon": "pen",
+     "color": "#FFD479",
+     "tap": {
+      "to": "notesapp",
+      "fx": "a16"
+     }
+    },
+    {
      "id": "card5",
      "type": "card",
      "name": "Recorder",
@@ -1134,6 +1151,22 @@
      "dx": 0,
      "dy": 0,
      "name": "World clock"
+    }
+   ]
+  },
+  {
+   "id": "notesapp",
+   "name": "Notes",
+   "x": 6534.0,
+   "y": -2178.0,
+   "layers": [
+    {
+     "id": "notes1",
+     "type": "notes",
+     "hidden": false,
+     "dx": 0,
+     "dy": 0,
+     "name": "Notes"
     }
    ]
   }

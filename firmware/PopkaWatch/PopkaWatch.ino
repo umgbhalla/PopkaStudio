@@ -62,6 +62,9 @@ static inline bool halo_clock_valid() {  // no Wi-Fi: the time comes from the co
 #if HAS_CLOCKS
 #include "clocks.h"   // Stopwatch, Timer, World clock — paged apps (upager.h)
 #endif
+#if HAS_NOTES
+#include "notes.h"    // Notes: speak and the words are typed — the computer recognizes them (tools/stt; upager.h)
+#endif
 #include "steps.h"    // today's steps (only with a Steps layer)
 #include "bt.h"       // Bluetooth (only when it is on)
 #include "live.h"     // Live: the layers' looks from the editor over USB, at once (no Load)
@@ -145,6 +148,9 @@ void setup() {
 #endif
 #if HAS_CLOCKS
   clocks_begin();        // World clock: the cities kept
+#endif
+#if HAS_NOTES
+  notes_begin();         // Notes: what was kept; where the recognizer is
 #endif
   steps_build();         // the chip's pedometer, today's steps from flash
   live_build();          // the command live (the editor's Live)

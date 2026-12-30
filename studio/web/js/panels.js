@@ -119,6 +119,8 @@ const ICON = {
   snkspace: '<svg viewBox="0 0 16 16"><path d="M3 13h4v-4h6V3"/></svg>',
   snkiso: '<svg viewBox="0 0 16 16"><path d="M3 13h4v-4h6V3"/></svg>',
   recorder: '<svg viewBox="0 0 16 16"><rect x="5.8" y="1.8" width="4.4" height="7.6" rx="2.2"/><path d="M3.6 7.6a4.4 4.4 0 0 0 8.8 0M8 12v2.2"/></svg>',
+  // Notes: a pencil over a line
+  notes: '<svg viewBox="0 0 16 16"><path d="M3 13.4h10M10.6 2.6l2.2 2.2-6.6 6.4-2.8.6.6-2.8z"/></svg>',
   // Pomodoro: a ring with a part of it gone, a hand
   pomodoro: '<svg viewBox="0 0 16 16"><path d="M8 2.2a5.8 5.8 0 1 1-5.4 3.7"/><path d="M8 5v3l2 1.4M6.6 1.4h2.8"/></svg>',
   // The Tools shelf: a wrench
@@ -205,7 +207,7 @@ const SHELVES = {
     { name: 'Media', icon: 'music', items: ['music', 'recorder', 'radio', 'video'] },
     { name: 'Info', icon: 'info', items: ['wxscreen', 'stepscreen'] },
     { name: 'Games', icon: 'games', items: ['snkdots', 'snkspace', 'snkiso'] },  // (in the Games gallery: toGames)
-    { name: 'Tools', icon: 'tools', items: ['pomodoro'] },  // (Pomodoro: every board's — a rectangle's in its shorter side's square)
+    { name: 'Tools', icon: 'tools', items: ROUND ? ['notes', 'pomodoro'] : ['pomodoro'] },  // (Pomodoro: every board's — a rectangle's in its shorter side's square)
   ],
 };
 // A face part or piece not put in a category yet (a new one) — in "More" at the end of Face, never lost
@@ -1577,7 +1579,7 @@ function layerProps(stage, l) {
     groups.push(h('div', { class: 'group' }, h('h3', {}, 'Button'),
       color('Button', () => l.color, upd('color'), 'color'),
       color('Text', () => l.color2, upd('color2'), 'color2')));
-  } else if (l.type === 'display' || l.type === 'battery' || l.type === 'music' || l.type === 'recorder' || l.type === 'radio' || l.type === 'charge' || KINDS[l.type]?.game
+  } else if (l.type === 'display' || l.type === 'battery' || l.type === 'music' || l.type === 'recorder' || l.type === 'notes' || l.type === 'radio' || l.type === 'charge' || KINDS[l.type]?.game
     || l.type === 'rbrowse' || l.type === 'rfolder' || l.type === 'rvolume') {
     // (HaloWatch's screen as it is: nothing to set)
   } else if (l.type === 'pomodoro') {  // the watch's starting settings (pomodoro.h: its Settings change them there)
